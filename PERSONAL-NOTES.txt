@@ -1,0 +1,17 @@
+龙娘涟漪 · Codex — 34.16.0.1 个性化整合版
+
+基于社区 R16，提交 1f799814af52c14c8a6a000bee60f1fb238e55dc。
+原项目：mytjxs/codex-startup-animation
+社区维护与发布打包：HanwenZhang-George/codex-startup-animation
+个性化维护：Efaroar；使用 Codex 辅助完成本地修复和整理。
+
+保留 Astra 头像、原窗口位置/尺寸/最大化状态、视频切换防闪烁和底部白条修复。
+最小化重播恢复最小化之前的正常窗口或最大化状态。
+合并 R16 的动画跳过、已有客户端处理、慢启动、页面适配与诊断改进。
+
+使用前正常完整退出 Codex，再启动 Launch.exe。
+更改启动方式前备份原目录和快捷方式；第一次真实重启后核查开始菜单重复项。
+备份、运行日志、诊断报告及个人配置均保存在仓库之外。
+
+本版本不是 OpenAI 官方发行版；原始来源与字体许可见 SOURCE-PROVENANCE.txt
+及 FONT-LICENSE.txt。仓库 README.md、NOTICE.md 和 docs/ 提供完整维护说明。

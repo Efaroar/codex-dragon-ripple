@@ -1,0 +1,4 @@
+# Preserve verified source bytes across checkouts.
+* -text
+*.ico binary
+*.png binary
