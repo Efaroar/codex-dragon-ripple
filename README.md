@@ -12,12 +12,24 @@ Codex 启动动画与动态壁纸个性化版本，由 Efaroar 维护。
 - **底部白条修复**：兼容移除了 `inset-x-0` 的客户端输入区背景结构，保持输入框尺寸、点击和输入行为。
 - **R16 稳定性改进**：提前关闭动画时继续准备壁纸；区分已有客户端、后台进程和重复启动；改善慢启动等待、页面适配及诊断。
 
+## 下载完整便携版
+
+换电脑直接使用，请登录有权访问本私有仓库的 GitHub 账号，从 [Releases](https://github.com/Efaroar/codex-dragon-ripple/releases/latest) 下载 **`CodexDragon-Ripple-34.16.0.1-Windows-x64-full.zip`**。
+
+完整包包含四个已编译程序、全部 46 项媒体与字体资源（含 6 段视频）、Astra 头像及对应源码，无需另行收集视频或编译。GitHub 自动生成的 `Source code` 压缩包只含源码。
+
+1. 在 Windows 10/11 x64 新电脑上安装 .NET Framework 4.8+ 和官方 Microsoft Store Codex，先确认官方客户端正常运行。
+2. 将完整 ZIP **全部解压**到准备长期保留的可写目录；正常完整退出 Codex，再双击最外层 `Launch.exe`。
+3. 首次运行自动识别这台电脑上的官方客户端，使用包内通用默认配置；账号登录和个人偏好在新电脑上自行设置。
+
+详细步骤、头像快捷方式和校验方法见 [QUICK-START.txt](QUICK-START.txt)。Releases 同时提供 ZIP 的 SHA-256 校验文件；本仓库的 Git 历史仍只保存源码与文档。
+
 ## 素材与构建
 
-仓库包含源码、头像、构建脚本、通用配置模板和测试。原始视频、字体等大素材由上游完整包提供，不存入 Git。
+仓库包含源码、头像、构建脚本、通用配置模板和测试。原始视频、字体等大素材在完整 Release ZIP 中提供，不存入 Git；素材来源和原始哈希保持上游完整包一致。
 
 1. 安装 Windows 10/11 x64、.NET Framework 4.8+，确认官方 Microsoft Store Codex 可以正常运行。
-2. 从[上游发布页](https://github.com/HanwenZhang-George/codex-startup-animation/releases/tag/community-v34-r5)获取完整包并解压。Source code ZIP 不含完整媒体，不能代替完整包。
+2. 从本仓库 Releases 或[上游发布页](https://github.com/HanwenZhang-George/codex-startup-animation/releases/tag/community-v34-r5)获取包含匹配素材的完整包并解压。Source code ZIP 不含完整媒体，不能代替完整包。
 3. 在 **Windows PowerShell 5.1** 中进入本仓库，执行以下命令。`D:\CodexDragon-Media` 是示例路径，请替换成实际解压目录。
 
 ```powershell

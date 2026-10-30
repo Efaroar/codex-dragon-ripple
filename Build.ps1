@@ -73,10 +73,11 @@ foreach($name in @('Run-Diagnostics.ps1','One-Click-Diagnostics.cmd','Check-All-
 Copy-Item -LiteralPath (Join-Path $source 'README.txt') -Destination $output
 Copy-Item -LiteralPath (Join-Path $source 'FONT-LICENSE.txt') -Destination $output
 Copy-Item -LiteralPath (Join-Path $source 'START-HERE.txt') -Destination $output
+foreach($name in @('QUICK-START.txt','NOTICE.md','SOURCE-PROVENANCE.txt')){Copy-Item -LiteralPath (Join-Path $source $name) -Destination $output}
 # Include the complete reviewed source in the user ZIP; no history, credentials,
 # previous deployments, application binaries, profiles or local logs are copied.
 $codeTarget=Join-Path $output 'source';[IO.Directory]::CreateDirectory($codeTarget)|Out-Null
-$codeFiles=@('Build.ps1','README.md','README.txt','CHANGELOG.md','NOTICE.md','FONT-LICENSE.txt','media-manifest.json','launcher.config.xml','renderer.js','.gitignore','.gitattributes','SOURCE-PROVENANCE.txt','START-HERE.txt','PERSONAL-NOTES.txt')
+$codeFiles=@('Build.ps1','README.md','README.txt','CHANGELOG.md','NOTICE.md','FONT-LICENSE.txt','media-manifest.json','launcher.config.xml','renderer.js','.gitignore','.gitattributes','SOURCE-PROVENANCE.txt','START-HERE.txt','PERSONAL-NOTES.txt','QUICK-START.txt')
 foreach($name in $codeFiles){Copy-Item -LiteralPath (Join-Path $source $name) -Destination $codeTarget}
 foreach($folder in @('src','wallpaper-host-src','packaging','build-inputs','tests','docs')){Copy-Item -LiteralPath (Join-Path $source $folder) -Destination $codeTarget -Recurse}
 Write-Utf8 (Join-Path $output 'build/build-receipt.json') (@{schemaVersion=1;compiler='Windows .NET Framework 4.x csc.exe';components=@($compiled);sourcePathsAreRelative=$true;fullMediaVerified=$true}|ConvertTo-Json -Depth 6)
