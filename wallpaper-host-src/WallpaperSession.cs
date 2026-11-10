@@ -97,6 +97,9 @@ internal sealed class WallpaperSession {
     readonly Stopwatch preparationClock=Stopwatch.StartNew();volatile bool transportLost,targetLost;long observationStarted,observationReceived;MemoryPressureMonitor preparationMemory;
     bool mediaAttachStarted,preparationPressured;int lossEvidenceMask;
     readonly object targetGate=new object();
+    // Worker-thread only. A closing bootstrap window can stay listed for a few
+    // milliseconds after its detach; a retired target is never selected again.
+    string targetId;readonly HashSet<string> retiredTargets=new HashSet<string>(StringComparer.Ordinal);
     sealed class PreparationSuspended:Exception {}
     readonly PreparationSnapshotRecorder preparationSnapshots=new PreparationSnapshotRecorder();
     readonly RotationSnapshotRecorder rotationSnapshots=new RotationSnapshotRecorder();
@@ -287,7 +290,7 @@ internal sealed class WallpaperSession {
             }
             readBudget=TargetReadBudgetMilliseconds;
             var values=Json.Get(response,"targetInfos") as IEnumerable;if(values==null)throw new HostFailure(62);
-            int found=0;foreach(var value in values){var target=value as Dictionary<string,object>;if(target!=null&&AcceptedTarget(target)&&!AuxiliaryTarget(target)){found++;id=Json.Text(target,"targetId");}}
+            int found=0;foreach(var value in values){var target=value as Dictionary<string,object>;if(target!=null&&AcceptedTarget(target)&&!AuxiliaryTarget(target)&&!retiredTargets.Contains(Json.Text(target,"targetId"))){found++;id=Json.Text(target,"targetId");}}
             if(found>1)throw new HostFailure(62);if(found==1)break;WaitForTarget(clock,500);
         }
         CheckPreparationResources();
@@ -295,6 +298,7 @@ internal sealed class WallpaperSession {
         if(id==null||Disabled||transportLost||remaining<=0)throw new HostFailure(62);
         // Attach mutates CDP state: issue it ONCE, using only the time left in
         // the same startup budget. A timeout must never attach a second time.
+        targetId=id;
         var attached=TargetRequest(2,Json.Obj("targetId",id,"flatten",true),Math.Min(TargetAttachBudgetMilliseconds,remaining));lock(targetGate){session=Json.Text(attached,"sessionId");}
         if(!Regex.IsMatch(session??"","^[A-Za-z0-9_-]{1,128}$"))throw new HostFailure(62);
     }
@@ -307,9 +311,16 @@ internal sealed class WallpaperSession {
                     // retry its confirmed detach BEFORE renderer/file mutation.
                     // An attach timeout, crash, navigation, or live-session loss
                     // is still terminal; all replacements share one 30s horizon.
-                    if((error.Code!=72&&error.Code!=32)||!targetLost||cdp.TargetLossKind!=1||installed||mediaAttachStarted||
+                    // A command that raced the detach ends in one of three ways:
+                    // stopped locally (72), rejected on its own session (32), or
+                    // answered by the root session with no sessionId because the
+                    // session is already gone (31). All three are the same event.
+                    if((error.Code!=72&&error.Code!=32&&error.Code!=31)||!targetLost||cdp.TargetLossKind!=1||installed||mediaAttachStarted||
                         transportLost||cdp.Faulted||Disabled||replacement>=2||preparationClock.ElapsedMilliseconds>=ColdTargetBudgetMilliseconds)throw;
-                    lock(targetGate){session=null;targetLost=false;}
+                    lock(targetGate){if(targetId!=null)retiredTargets.Add(targetId);targetId=null;session=null;targetLost=false;}
+                    // The next session may record its own loss; still at most
+                    // one record per reason per session, three sessions at most.
+                    Interlocked.Exchange(ref lossEvidenceMask,0);
                 }
             }
         }
@@ -328,11 +339,24 @@ internal sealed class WallpaperSession {
     }
     void PrepareCore(){
         CheckPreparationResources();
-        SetPhase(1);SelectTarget();SetPhase(2);var shellClock=Stopwatch.StartNew();var clock=Stopwatch.StartNew();bool rootReady=false;HostFailure lastGuard=null;
+        SetPhase(1);SelectTarget();SetPhase(2);var shellClock=Stopwatch.StartNew();var clock=Stopwatch.StartNew();bool rootReady=false;HostFailure lastGuard=null;int rejectedReads=0;
         while(clock.ElapsedMilliseconds<12000&&preparationClock.ElapsedMilliseconds<ColdTargetBudgetMilliseconds&&!Disabled){
             CheckPreparationResources();
             try{var ready=ReadPreparation(1,clock,12000);if(ready==null)return;if(Json.Bool(ready,"rootReady")&&Json.Bool(ready,"bodyReady")&&(isolated||Json.Bool(ready,"mainShellReady"))){rootReady=true;break;}}
-            catch(HostFailure e){if(e.Code<61000||e.Code>64999)throw;lastGuard=e;}
+            catch(HostFailure e){
+                if(e.Code==31||e.Code==32){
+                    // This read changes nothing in the page. A rejection here
+                    // means the window is being replaced or has no script
+                    // context yet. Its detach notification can trail the reply:
+                    // give it 400 ms so Prepare() can classify the loss. With no
+                    // loss, observe the same session again, at most 8 times.
+                    var settle=Stopwatch.StartNew();
+                    while(!targetLost&&!transportLost&&!cdp.Faulted&&!Disabled&&settle.ElapsedMilliseconds<400)Thread.Sleep(20);
+                    if(targetLost||transportLost||cdp.Faulted||++rejectedReads>8)throw;
+                    continue;
+                }
+                if(e.Code<61000||e.Code>64999)throw;lastGuard=e;
+            }
             WaitForPreparation(clock,12000,200);
         }
         if(Disabled)return;

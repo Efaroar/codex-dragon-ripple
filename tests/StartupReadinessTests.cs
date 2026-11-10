@@ -28,11 +28,23 @@ public static class StartupReadinessTests {
   internal void Later(int delay,Action action){var t=new Thread(()=>{Thread.Sleep(delay);action();}){IsBackground=true};Jobs.Add(t);t.Start();}
   internal void Reply(Request request,object result,int delay=0,string wrongSession=null,bool error=false){
    var packet=Json.Obj("id",Json.Get(request.Packet,"id"),error?"error":"result",result);
-   if(wrongSession!=null)packet["sessionId"]=wrongSession;else if(request.Packet.ContainsKey("sessionId"))packet["sessionId"]=Json.Get(request.Packet,"sessionId");
+   // wrongSession=="" models a reply from the root session: no sessionId at all.
+   if(wrongSession!=null){if(wrongSession.Length>0)packet["sessionId"]=wrongSession;}else if(request.Packet.ContainsKey("sessionId"))packet["sessionId"]=Json.Get(request.Packet,"sessionId");
    byte[] bytes=Encoding.UTF8.GetBytes(Json.Serializer().Serialize(packet));Action frame=()=>typeof(CdpTransport).GetMethod("Frame",Private).Invoke(Owner.Transport,new object[]{bytes,bytes.Length});
    if(delay==0)frame();else Later(delay,frame);
   }
   internal void Value(Request request,object value,int delay=0,string wrongSession=null){Reply(request,Json.Obj("result",Json.Obj("type","object","value",value)),delay,wrongSession);}
+  // Window replacement model: each generation is a new window with its own
+  // target and session id, as in the real client. Lingering keeps the closed
+  // window in the target list, the way it briefly stays listed while closing.
+  internal volatile int Generation;internal volatile bool Lingering;internal readonly List<string> Attached=new List<string>();
+  internal static string TargetName(int generation){return generation==0?"fixture_target":"fixture_target_"+generation;}
+  internal static string SessionName(int generation){return generation==0?"fixture_session":"fixture_session_"+generation;}
+  internal object TargetInfo(int generation){return Json.Obj("targetId",TargetName(generation),"type","page","url","app://-/index.html");}
+  internal void Detach(){
+   byte[] signal=Encoding.UTF8.GetBytes(Json.Serializer().Serialize(Json.Obj("method","Target.detachedFromTarget","params",Json.Obj("sessionId",SessionName(Generation)))));
+   Generation=Generation+1;typeof(CdpTransport).GetMethod("Frame",Private).Invoke(Owner.Transport,new object[]{signal,signal.Length});
+  }
   internal Dictionary<string,object> Status(bool media){return Json.Obj(
    "attached",media,"mediaReady",media,"prepared",media,"disposed",false,"playing",false,"wallpaperApplied",false,"revealed",false,"layoutSupported",true,
    "manuallyPaused",false,"probeOnly",false,"firstFrameConfirmed",false,"documentHidden",false,"stageVisible",false,"memoryPressure",memoryPressure,"code",media?"prepared":"preparing","mediaTimeMs",0,
@@ -41,8 +53,8 @@ public static class StartupReadinessTests {
    "layoutWindowElectron",true,"layoutMainCount",1,"layoutActiveMainCount",1);}
   internal void Default(Request r){
    switch(r.Kind){
-    case "discover":Reply(r,Json.Obj("targetInfos",new object[]{Json.Obj("targetId","fixture_target","type","page","url","app://-/index.html")}));break;
-    case "target-attach":Reply(r,Json.Obj("sessionId","fixture_session"));break;
+    case "discover":{int now=Generation;Reply(r,Json.Obj("targetInfos",Lingering&&now>0?new object[]{TargetInfo(now-1),TargetInfo(now)}:new object[]{TargetInfo(now)}));break;}
+    case "target-attach":Attached.Add(Json.Text(Json.Map(Json.Get(r.Packet,"params")),"targetId"));Reply(r,Json.Obj("sessionId",SessionName(Generation)));break;
     case "root":Value(r,Json.Obj("rootReady",true,"bodyReady",true,"mainShellReady",true));break;
     case "preflight":Value(r,Json.Obj("namespaceFree",true,"ownNodeCount",0));break;
     case "install":Value(r,Json.Obj("ok",true,"code","installed"));break;
@@ -97,6 +109,17 @@ public static class StartupReadinessTests {
   if(configure!=null)configure(f);var clock=Stopwatch.StartNew();var error=f.Prepare();long elapsed=clock.ElapsedMilliseconds;verify(f,error,elapsed);NoReplay(f);Check(((IDictionary)Get(f.Transport,"pending")).Count==0,"pending request leak");
   Results.Add(Json.Obj("case",name,"passed",true,"phase",Get(f.Session,"phase"),"code",error==null?0:error.Code,"timeoutStage",error==null?0:error.TimeoutStage,"elapsedMs",elapsed,"shellElapsedMs",f.Peer.ShellClock==null?0:f.Peer.ShellClock.ElapsedMilliseconds,"layoutElapsedMs",f.Peer.LayoutClock==null?0:f.Peer.LayoutClock.ElapsedMilliseconds,"counts",f.Peer.Counts,"lateResponses",f.Transport.LateResponses));
  }}
+ // Like Case, but the bootstrap window may be replaced: attach is expected a
+ // fixed number of times, while every renderer mutation still happens once.
+ static void Replacement(string root,string name,Action<Fixture> configure,int attaches,Action<Fixture,HostFailure,long> verify){using(var f=new Fixture(root)){
+  configure(f);var clock=Stopwatch.StartNew();var error=f.Prepare();long elapsed=clock.ElapsedMilliseconds;
+  try{
+   verify(f,error,elapsed);
+   foreach(string kind in new[]{"install","binding","configure","files","media-attach"})Check(f.Peer.Count(kind)<=1,"mutation replayed: "+kind);
+   Check(f.Peer.Count("target-attach")==attaches,"unexpected attach count");Check(((IDictionary)Get(f.Transport,"pending")).Count==0,"pending request leak");
+  }catch(Exception failure){throw new Exception(name+": "+failure.Message+" (code="+(error==null?0:error.Code)+", phase="+Get(f.Session,"phase")+", attaches="+f.Peer.Count("target-attach")+", elapsedMs="+elapsed+")");}
+  Results.Add(Json.Obj("case",name,"passed",true,"phase",Get(f.Session,"phase"),"code",error==null?0:error.Code,"elapsedMs",elapsed,"attachCount",f.Peer.Count("target-attach"),"attached",f.Peer.Attached.ToArray(),"counts",f.Peer.Counts));
+ }}
  static void SlowRead(string root,string kind){Case(root,kind+"-delayed-response-recovers",f=>{
   f.Peer.Intercept=r=>{if(r.Kind!=kind)return false;if(r.Number==1){f.Peer.Value(r,kind=="root"?Json.Obj("rootReady",true,"bodyReady",true,"mainShellReady",true):f.Peer.Status(kind=="media-status"),1800);return true;}if(r.Number==2){f.Peer.Value(r,kind=="root"?Json.Obj("rootReady",true,"bodyReady",true,"mainShellReady",true):f.Peer.Status(kind=="media-status"),400);return true;}return false;};
  },(f,e,ms)=>{Success(f,e,ms);Check(f.Peer.Count(kind)==2&&f.Transport.LateResponses==1,"slow observation not retried or old response accepted");Check(ms>=1900&&ms<3200,"retry timing unexpected");});}
@@ -110,17 +133,55 @@ public static class StartupReadinessTests {
  },(f,e,ms)=>{if(expected==0)Check(e==null&&f.State.Disabled&&!f.State.Ready,"disable did not return safely");else Failure(f,e,6,expected);Check(f.Peer.Count("layout")==1&&f.Peer.Count("document")==0,"invalid context continued");Check(ms<1300,"context rejection delayed");});}
  public static int Main(string[] args){try{
   string root=args[0];Directory.CreateDirectory(root);
-  using(var f=new Fixture(root)){
-   f.Peer.Intercept=r=>{
-    if(r.Kind!="root"||r.Number!=1)return false;
-    byte[] signal=Encoding.UTF8.GetBytes(Json.Serializer().Serialize(Json.Obj("method","Target.detachedFromTarget","params",Json.Obj("sessionId","fixture_session"))));
-    typeof(CdpTransport).GetMethod("Frame",Private).Invoke(f.Transport,new object[]{signal,signal.Length});
-    f.Peer.Reply(r,Json.Obj("code",-32000,"message","target closed"),0,null,true);return true;
-   };
-   var clock=Stopwatch.StartNew();var error=f.Prepare();Success(f,error,clock.ElapsedMilliseconds);
-   Check(f.Peer.Count("target-attach")==2&&f.Peer.Count("install")==1&&f.Peer.Count("files")==1,"bootstrap replacement replayed renderer mutation");
-   Results.Add(Json.Obj("case","bootstrap-detach-before-injection-recovers","passed",true,"attachCount",2,"installCount",1));
-  }
+  // Bootstrap window replaced before injection. The detach notification is
+  // followed by a reply on the dead session (32), as in the first fix.
+  Replacement(root,"bootstrap-detach-before-injection-recovers",f=>f.Peer.Intercept=r=>{
+   if(r.Kind!="root"||r.Number!=1)return false;
+   f.Peer.Detach();f.Peer.Reply(r,Json.Obj("code",-32000,"message","target closed"),0,null,true);return true;
+  },2,(f,e,ms)=>{Success(f,e,ms);Check(f.Peer.Count("install")==1&&f.Peer.Count("files")==1&&f.Peer.Attached[1]=="fixture_target_1","bootstrap replacement replayed renderer mutation");});
+  // What the real client sent on 2026-11-10 11:49: the command reached the
+  // browser after the session was gone, so the root session answered
+  // "Session with given id not found." with NO sessionId (31).
+  Replacement(root,"bootstrap-detach-session-not-found-recovers",f=>f.Peer.Intercept=r=>{
+   if(r.Kind!="root"||r.Number!=1)return false;
+   f.Peer.Detach();f.Peer.Reply(r,Json.Obj("code",-32001,"message","Session with given id not found."),0,"",true);return true;
+  },2,(f,e,ms)=>{Success(f,e,ms);Check(f.Peer.Count("install")==1&&f.Peer.Attached[1]=="fixture_target_1","session-not-found reply was not treated as the detach");});
+  // The rejection can arrive before its detach notification.
+  Replacement(root,"bootstrap-rejection-before-detach-notification-recovers",f=>f.Peer.Intercept=r=>{
+   if(r.Kind!="root"||r.Number!=1)return false;
+   f.Peer.Reply(r,Json.Obj("code",-32000,"message","Inspected target navigated or closed"),0,null,true);f.Peer.Later(150,()=>f.Peer.Detach());return true;
+  },2,(f,e,ms)=>{Success(f,e,ms);Check(ms>=140&&f.Peer.Attached[1]=="fixture_target_1","late detach notification was not awaited");});
+  // 2026-11-10 02:49: the closing window was still listed a few milliseconds
+  // after its detach and was attached again. It must never be selected again,
+  // whether it is listed next to the new window or alone.
+  Replacement(root,"closing-bootstrap-listed-with-new-window",f=>{f.Peer.Lingering=true;f.Peer.Intercept=r=>{
+   if(r.Kind!="root"||r.Number!=1)return false;
+   f.Peer.Detach();f.Peer.Reply(r,Json.Obj("code",-32000,"message","target closed"),0,null,true);return true;
+  };},2,(f,e,ms)=>{Success(f,e,ms);Check(f.Peer.Attached[1]=="fixture_target_1","closing bootstrap window selected again");});
+  Replacement(root,"closing-bootstrap-listed-alone-waits-for-new-window",f=>f.Peer.Intercept=r=>{
+   if(r.Kind=="root"&&r.Number==1){f.Peer.Detach();f.Peer.Reply(r,Json.Obj("code",-32000,"message","target closed"),0,null,true);return true;}
+   if(r.Kind=="discover"&&r.Number==2){f.Peer.Reply(r,Json.Obj("targetInfos",new object[]{f.Peer.TargetInfo(0)}));return true;}
+   return false;
+  },2,(f,e,ms)=>{Success(f,e,ms);Check(ms>=450&&f.Peer.Count("discover")==3&&f.Peer.Attached[1]=="fixture_target_1","closing bootstrap window attached again");});
+  // Replacements stay bounded: a window that is replaced on every attempt
+  // ends as a failure after three sessions, with nothing injected.
+  Replacement(root,"repeated-replacement-stays-bounded",f=>f.Peer.Intercept=r=>{
+   if(r.Kind!="root")return false;
+   f.Peer.Detach();f.Peer.Reply(r,Json.Obj("code",-32000,"message","target closed"),0,null,true);return true;
+  },3,(f,e,ms)=>{Failure(f,e,2,32);Check(f.Peer.Count("install")==0&&f.Peer.Count("files")==0,"unbounded replacement injected");});
+  // A live window that has no script context yet rejects the first read
+  // without any detach. Observe the same session again; never re-attach.
+  Case(root,"fresh-window-rejection-is-observed-again",f=>f.Peer.Intercept=r=>{
+   if(r.Kind!="root"||r.Number!=1)return false;
+   f.Peer.Reply(r,Json.Obj("code",-32000,"message","Cannot find default execution context"),0,null,true);return true;
+  },(f,e,ms)=>{Success(f,e,ms);Check(f.Peer.Count("root")==2&&f.Peer.Count("target-attach")==1&&ms>=350,"transient rejection was not observed again on the same session");});
+  // A rejection that never clears keeps its original code and stays bounded.
+  Case(root,"persistent-root-rejection-stays-terminal",f=>f.Peer.Intercept=r=>{
+   if(r.Kind!="root")return false;f.Peer.Reply(r,Json.Obj("code",-32601,"message","fixture"),0,null,true);return true;
+  },(f,e,ms)=>{Failure(f,e,2,32);Check(f.Peer.Count("root")==9&&ms>=3200&&ms<6500,"persistent rejection was not bounded");});
+  Case(root,"persistent-root-wrong-session-stays-terminal",f=>f.Peer.Intercept=r=>{
+   if(r.Kind!="root")return false;f.Peer.Value(r,Json.Obj("rootReady",true,"bodyReady",true,"mainShellReady",true),0,"wrong_session");return true;
+  },(f,e,ms)=>{Failure(f,e,2,31);Check(f.Peer.Count("root")==9&&f.Peer.Count("install")==0,"wrong-session replies were accepted or unbounded");});
   Case(root,"wait-for-main-shell-before-injection",f=>f.Peer.Intercept=r=>{
    if(r.Kind!="root"||r.Number!=1)return false;
    f.Peer.Value(r,Json.Obj("rootReady",true,"bodyReady",true,"mainShellReady",false));return true;

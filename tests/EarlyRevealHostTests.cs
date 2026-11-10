@@ -50,7 +50,7 @@ internal static class EarlyRevealHostTests {
         void Respond(Request request){switch(request.Kind){
             case "discover":Reply(request,Json.Obj("targetInfos",new object[]{Json.Obj("targetId","owned_target","type","page","url","app://-/index.html")}),true);break;
             case "target-attach":Reply(request,Json.Obj("sessionId","owned_session"),true);break;
-            case "root":Reply(request,Json.Obj("rootReady",true,"bodyReady",true));break;
+            case "root":Reply(request,Json.Obj("rootReady",true,"bodyReady",true,"mainShellReady",true));break;
             case "preflight":Reply(request,Json.Obj("namespaceFree",true,"ownNodeCount",0));break;
             case "install":Reply(request,Json.Obj("ok",true,"code","installed"));break;
             case "configure":Document=Owner.State.DocumentGeneration;Reply(request,Json.Obj("ok",true));break;

@@ -43,7 +43,7 @@ public static class StartupHandoffTests {
    switch(r.Kind){
     case "discover":Reply(r,Json.Obj("targetInfos",new object[]{Json.Obj("targetId","fixture_target","type","page","url","app://-/index.html")}));break;
     case "target-attach":Reply(r,Json.Obj("sessionId","fixture_session"));break;
-    case "root":Value(r,Json.Obj("rootReady",true,"bodyReady",true));break;
+    case "root":Value(r,Json.Obj("rootReady",true,"bodyReady",true,"mainShellReady",true));break;
     case "preflight":Value(r,Json.Obj("namespaceFree",true,"ownNodeCount",0));break;
     case "install":Value(r,Json.Obj("ok",true,"code","installed"));break;
     case "binding":case "files":Reply(r,Json.Obj());break;

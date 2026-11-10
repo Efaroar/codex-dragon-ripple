@@ -254,7 +254,13 @@ internal sealed class OwnedClient : IDisposable {
             env=Marshal.StringToHGlobalUni(block.ToString());
             var startup=new Native.StartupInfoEx();startup.Info.Size=Marshal.SizeOf(typeof(Native.StartupInfoEx));startup.Attributes=list;
             string processEntry=launchEntry??exe;
-            string args=Native.Quote(processEntry)+" --remote-debugging-pipe --remote-debugging-io-pipes="+Native.PipeHandle(childRead)+","+Native.PipeHandle(childWrite);
+            // The process is created through the execution alias (package
+            // identity), but argv[0] stays the registered executable, exactly
+            // as an official activation passes it. With the alias path as
+            // argv[0] the client named its browser profile after the alias
+            // ("chatgpt-desktop" instead of "Codex"): a second profile, and a
+            // second instance on the next official activation.
+            string args=Native.Quote(exe)+" --remote-debugging-pipe --remote-debugging-io-pipes="+Native.PipeHandle(childRead)+","+Native.PipeHandle(childWrite);
             if(isolatedProfile!=null)args+=" --user-data-dir="+Native.Quote(isolatedProfile);
             var read=new FileStream(new SafeFileHandle(parentRead,true),FileAccess.Read,4096,false);parentRead=IntPtr.Zero;
             // A one-byte managed buffer prevents short NUL-framed CDP requests
