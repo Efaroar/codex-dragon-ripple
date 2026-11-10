@@ -23,7 +23,11 @@ namespace CodexDragonPublic {
 
         [STAThread] static int Main(string[] args) {
             bool quiet=args.Length==1 && (args[0]=="--configure" || args[0]=="--check");
-            if(args.Length>1 || (args.Length==1 && args[0]!="--configure" && args[0]!="--check" && args[0]!="--preview"))return 64;
+            // --after-restart is issued by a retired wallpaper host once the client
+            // came back on its own (normally an update). That entry only asks the
+            // user; it never starts, activates or reports on its own.
+            bool afterRestart=args.Length==1 && args[0]=="--after-restart";
+            if(args.Length>1 || (args.Length==1 && args[0]!="--configure" && args[0]!="--check" && args[0]!="--preview" && !afterRestart))return 64;
             try {
                 bool taken=false;
                 using(var gate=new Mutex(false,"Local\\CodexDragon.PublicLaunch."+Files.HashText(Root.ToUpperInvariant()).Substring(0,24))) {
@@ -41,7 +45,7 @@ namespace CodexDragonPublic {
                         if(quiet)return 0;
                         var start=new ProcessStartInfo {
                             FileName=Files.Regular(Path.Combine(Root,"Start-Codex-Dragon.exe")),
-                            WorkingDirectory=Root,Arguments=preview?"--preview":(replay?"--replay-existing":""),
+                            WorkingDirectory=Root,Arguments=preview?"--preview":(afterRestart?"--after-restart":(replay?"--replay-existing":"")),
                             UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden
                         };
                         start.EnvironmentVariables.Clear();
@@ -62,7 +66,7 @@ namespace CodexDragonPublic {
                 string code=cause is InvalidOperationException && cause.Message.StartsWith("PUBLIC_",StringComparison.Ordinal)?cause.Message:
                     (cause is HostFailure?"PUBLIC_COMPONENT_OR_SIGNATURE_REJECTED":"PUBLIC_PREPARATION_FAILED");
                 Record(code);
-                if(!quiet)MessageBox.Show("The wallpaper launcher could not start safely.\n\n"+
+                if(!quiet&&!afterRestart)MessageBox.Show("The wallpaper launcher could not start safely.\n\n"+
                     "Install the official Microsoft Store Codex app and .NET Framework 4.8. Extract the complete release to a local writable folder.\n"+
                     "If files are missing or damaged, extract a fresh copy; do not mix releases.\n\n"+
                     "This launcher does not close or restart an existing Codex client. Code: "+code,

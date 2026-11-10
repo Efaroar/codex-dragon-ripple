@@ -40,6 +40,72 @@ internal static class ExistingClientStartupTests {
             };
         }
         internal WarmStartupResult<Target> Run(bool wallpaper=true){return ExistingClientStartup.Decide(wallpaper,Hooks,Logs.Add);}
+        internal int AssistedPrompts,ExitRequests;
+        internal Func<int,bool> AssistedBehavior;
+        internal Action<int> ExitBehavior;
+        internal readonly List<int> ExitBudgets=new List<int>();
+        internal Fixture Assisted(){
+            Hooks.AskAssistedExit=()=>{AssistedPrompts++;Now+=5000;return AssistedBehavior!=null&&AssistedBehavior(AssistedPrompts);};
+            Hooks.RequestExit=budget=>{ExitRequests++;ExitBudgets.Add(budget);Now+=1000;if(ExitBehavior!=null)ExitBehavior(budget);};
+            return this;
+        }
+        internal WarmStartupResult<Target> RunAfterRestart(bool wallpaper=true){return ExistingClientStartup.DecideAfterRestart(wallpaper,Hooks,Logs.Add);}
+        internal bool Logged(string text){foreach(string line in Logs)if(line.Contains(text))return true;return false;}
+    }
+    // The launcher may exit an unhosted client only after an explicit "yes",
+    // with one ordinary request, and may go cold only on a verified absence.
+    static void AssistedExitCases(){
+        var f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();var r=f.Run();
+        Check(r.Decision==WarmStartupDecision.Cancelled&&r.Reason=="user-cancelled","declined offer keeps the client");
+        Check(f.AssistedPrompts==1&&f.ExitRequests==0&&f.Prompts==0&&f.Clears==0&&f.Activations==0,"declined offer sends no exit request and no second prompt");
+        f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();f.AssistedBehavior=n=>true;f.RunningBehavior=n=>false;r=f.Run();
+        Check(r.Decision==WarmStartupDecision.Cold&&r.Reason=="manual-retry-cold","accepted offer with verified absence permits cold");
+        Check(f.ExitRequests==1&&f.ExitBudgets[0]==ExistingClientStartup.AssistedExitMilliseconds&&f.Clears==1&&f.Prompts==0&&f.Activations==0,"exactly one bounded exit request, no manual prompt");
+        Check(f.Logged("assisted-exit outcome=exited")&&f.Logged("decision=needs-exit reason=host-unavailable"),"assisted exit is recorded beside the route");
+        f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();f.AssistedBehavior=n=>true;f.RunningBehavior=n=>n<3;r=f.Run();
+        Check(r.Decision==WarmStartupDecision.Cold&&f.RunningChecks==3&&f.ExitRequests==1,"a client that needs a moment to leave is awaited, not asked twice");
+        f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();f.AssistedBehavior=n=>true;long before=0;f.ExitBehavior=budget=>before=f.Now;r=f.Run();
+        Check(r.Decision==WarmStartupDecision.Cancelled&&f.ExitRequests==1&&f.Clears==0,"a client that stays is never forced and never becomes cold");
+        Check(f.Prompts==1&&f.PromptStillRunning[0]&&f.Logged("assisted-exit outcome=still-running")&&f.Logged("reason=manual-retry-running"),"a remaining client falls back to the explanatory manual prompt");
+        Check(f.Now-before<=ExistingClientStartup.AssistedSettleMilliseconds+12000+ExistingClientStartup.AutomaticTimeoutMilliseconds,"the wait for absence is bounded");
+        bool gone=false;
+        f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();f.AssistedBehavior=n=>true;f.ExitBehavior=budget=>{throw new TimeoutException();};f.RetryBehavior=n=>{gone=true;return true;};f.RunningBehavior=n=>!gone;r=f.Run();
+        Check(r.Decision==WarmStartupDecision.Cold&&r.Reason=="manual-retry-cold"&&f.ExitRequests==1&&f.Prompts==1&&f.PromptStillRunning[0],"a failed exit request leaves the manual retry available");
+        Check(f.Logged("assisted-exit outcome=failed"),"failed request is recorded");
+        f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();f.AssistedBehavior=n=>true;f.ExitBehavior=budget=>{throw new TimeoutException();};f.RunningBehavior=n=>false;r=f.Run();
+        Check(r.Decision==WarmStartupDecision.Cold&&f.ExitRequests==1&&f.Prompts==0&&f.Logged("assisted-exit outcome=exited"),"a request that reports failure still counts once absence is verified");
+        f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();f.AssistedBehavior=n=>true;f.RunningBehavior=n=>{if(n<3)throw new InvalidOperationException();return false;};r=f.Run();
+        Check(r.Decision==WarmStartupDecision.Cold&&f.RunningChecks==3&&f.ExitRequests==1&&f.Prompts==0,"a client that is unverifiable while leaving is looked at again");
+        f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();f.AssistedBehavior=n=>true;f.RetryBehavior=n=>true;f.RunningBehavior=n=>{throw new InvalidOperationException();};r=f.Run();
+        Check(r.Decision==WarmStartupDecision.Unavailable&&r.Reason=="identity-unavailable"&&f.Clears==0&&f.Logged("assisted-exit outcome=failed"),"unverifiable absence after the request never permits cold");
+        f=new Fixture().Assisted();r=f.Run();
+        Check(r.Decision==WarmStartupDecision.Replay&&f.AssistedPrompts==0&&f.ExitRequests==0,"a managed client is never offered an exit");
+        f=new Fixture{Host=WarmHostState.Unavailable};f.Hooks.AskAssistedExit=()=>{f.AssistedPrompts++;return true;};r=f.Run();
+        Check(r.Decision==WarmStartupDecision.Cancelled&&f.AssistedPrompts==0&&f.Prompts==1,"an incomplete hook pair keeps the manual route");
+    }
+    // The entry a retired host starts after the client came back on its own.
+    static void AfterRestartCases(){
+        var f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();var r=f.RunAfterRestart(false);
+        Check(r==null&&f.Finds==0&&f.RunningChecks==0&&f.AssistedPrompts==0&&f.Logged("after-restart outcome=wallpaper-off"),"wallpaper-off configuration is left alone");
+        f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();f.RunningBehavior=n=>false;r=f.RunAfterRestart();
+        Check(r==null&&f.Logged("after-restart outcome=not-running"),"an absent client is never started by this entry");
+        Check(f.Activations==0&&f.Clears==0&&f.AssistedPrompts==0&&f.Prompts==0&&!f.Logged("warm-start decision="),"absent client: no activation, prompt or route record");
+        f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();f.FindBehavior=n=>null;r=f.RunAfterRestart();
+        Check(r==null&&f.Logged("after-restart outcome=no-window"),"a client that shows no window is left alone");
+        Check(f.Activations==0&&f.AssistedPrompts==0&&f.Prompts==0&&f.Now<=ExistingClientStartup.RestartWindowMilliseconds+1000&&!f.Logged("warm-start decision="),"window wait is bounded and never activates");
+        f=new Fixture().Assisted();r=f.RunAfterRestart();
+        Check(r==null&&f.Logged("after-restart outcome=already-hosted")&&f.AssistedPrompts==0&&f.Activations==0,"a client that is already hosted is left alone");
+        f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();f.RunningBehavior=n=>{throw new InvalidOperationException();};r=f.RunAfterRestart();
+        Check(r==null&&f.Logged("after-restart outcome=identity-unavailable")&&f.AssistedPrompts==0,"unverifiable state shows nothing");
+        f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();r=f.RunAfterRestart();
+        Check(r!=null&&r.Decision==WarmStartupDecision.Cancelled&&r.Reason=="user-cancelled"&&f.AssistedPrompts==1&&f.ExitRequests==0,"declined offer keeps the restarted client");
+        Check(f.Logged("after-restart outcome=offer")&&f.Activations==0,"offer is recorded and never activates");
+        f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();f.FindBehavior=n=>n<3?null:f.Window;f.AssistedBehavior=n=>true;f.RunningBehavior=n=>n<=3;r=f.RunAfterRestart();
+        Check(r!=null&&r.Decision==WarmStartupDecision.Cold&&r.Reason=="manual-retry-cold","accepted offer after the window appears permits cold");
+        Check(f.Finds==3&&f.Activations==0&&f.ExitRequests==1&&f.Clears==1&&f.Prompts==0,"late window is awaited passively, then one exit request");
+        var first=new Target();var second=new Target();
+        f=new Fixture{Host=WarmHostState.Unavailable}.Assisted();f.FindBehavior=n=>n==1?first:second;f.InspectionBehavior=()=>{if(f.Inspections==1)first.Current=false;};r=f.RunAfterRestart();
+        Check(r!=null&&r.Decision==WarmStartupDecision.Cancelled&&f.Inspections==2&&f.AssistedPrompts==1,"a replaced bootstrap window is looked up again before the offer");
     }
     static void DecisionCases(){
         var f=new Fixture();f.FindBehavior=n=>null;f.RunningBehavior=n=>false;
@@ -185,6 +251,49 @@ internal static class ExistingClientStartupTests {
             }finally{stop.Set();if(!child.HasExited)Check(child.WaitForExit(2500),"owned target cleanup completes");}
         }
     }
+    // The exit request itself is exercised against this test executable only:
+    // a child with one top-level window that is created but never shown, on the
+    // current desktop. Nothing appears, focus does not change, and the official
+    // app is never touched.
+    sealed class ExitWindow : System.Windows.Forms.Form {
+        internal bool Refuse,Queried,Ended;
+        protected override void WndProc(ref System.Windows.Forms.Message m){
+            if(m.Msg==0x0011){Queried=true;m.Result=Refuse?IntPtr.Zero:(IntPtr)1;return;} // WM_QUERYENDSESSION
+            if(m.Msg==0x0016){if(m.WParam!=IntPtr.Zero){Ended=true;System.Windows.Forms.Application.ExitThread();}m.Result=IntPtr.Zero;return;} // WM_ENDSESSION
+            base.WndProc(ref m);
+        }
+    }
+    static int ExitTarget(string readyName,bool refuse){
+        using(var window=new ExitWindow{Refuse=refuse})using(var ready=EventWaitHandle.OpenExisting(readyName))using(var limit=new System.Windows.Forms.Timer{Interval=25000}){
+            if(window.Handle==IntPtr.Zero)return 6;
+            limit.Tick+=(sender,e)=>System.Windows.Forms.Application.ExitThread();limit.Start();
+            ready.Set();System.Windows.Forms.Application.Run();
+            return window.Queried&&window.Ended?0:(window.Queried?7:5);
+        }
+    }
+    [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr process,out long created,out long exited,out long kernel,out long user);
+    static void AssistedExitNative(){
+        foreach(bool refuse in new[]{false,true}){
+            string readyName="Local\\ExitReady"+Guid.NewGuid().ToString("N");
+            var start=new ProcessStartInfo{FileName=Assembly.GetExecutingAssembly().Location,Arguments="--exit-target "+readyName+(refuse?" refuse":" accept"),UseShellExecute=false,CreateNoWindow=true};
+            using(var ready=new EventWaitHandle(false,EventResetMode.ManualReset,readyName))using(var child=Process.Start(start)){
+                try{
+                    Check(ready.WaitOne(5000),"owned exit fixture ready");
+                    long created,exited,kernel,user;Check(GetProcessTimes(child.Handle,out created,out exited,out kernel,out user),"owned exit fixture generation read");
+                    var clock=Stopwatch.StartNew();
+                    int code=AssistedExit.Shutdown(new[]{AssistedExit.Identify(child.Id,created)});
+                    if(!refuse){
+                        Check(code==0,"ordinary exit request accepted, code "+code);
+                        Check(child.WaitForExit(5000)&&child.ExitCode==0,"owned fixture left through query-end-session and end-session");
+                    }else{
+                        Check(code!=0,"a refused exit request is reported");
+                        Check(!child.WaitForExit(300),"a refusing process is never forced to exit");
+                    }
+                    Check(clock.ElapsedMilliseconds<40000,"exit request is bounded, ms "+clock.ElapsedMilliseconds);
+                }finally{try{if(!child.HasExited){child.Kill();child.WaitForExit(2000);}}catch{}}
+            }
+        }
+    }
     static void NativeParent(string output){
         string name="CodexWarmTest"+Guid.NewGuid().ToString("N");IntPtr desktop=CreateDesktop(name,IntPtr.Zero,IntPtr.Zero,0,0x1ff,IntPtr.Zero);
         Check(desktop!=IntPtr.Zero,"non-input fixture desktop created");
@@ -200,7 +309,8 @@ internal static class ExistingClientStartupTests {
                 try{NativeSuite(args[1]);File.WriteAllText(args[2],"{\"passed\":true,\"checks\":"+checks+",\"privateNonInputDesktop\":true}");return 0;}
                 catch(Exception error){File.WriteAllText(args[2],error.Message);return 1;}
             }
-            DecisionCases();HostStatusCases();LateObservationCase();LateActivationCases();NativeParent(Path.Combine(args[0],"native-results.json"));
+            if(args.Length==3&&args[0]=="--exit-target")return ExitTarget(args[1],args[2]=="refuse");
+            DecisionCases();AssistedExitCases();AfterRestartCases();HostStatusCases();LateObservationCase();LateActivationCases();AssistedExitNative();NativeParent(Path.Combine(args[0],"native-results.json"));
             Console.WriteLine("{\"passed\":true,\"checks\":"+checks+",\"actualCodexStarted\":false,\"syntheticDecisionsAndPrivateDesktop\":true}");return 0;
         }catch(Exception error){Console.WriteLine("FAIL: "+error);return 1;}
     }

@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -33,6 +36,11 @@ namespace DragonLauncher
         internal Action<int> Activate;
         internal Func<T,WarmHostState> InspectHost;
         internal Func<bool,bool> AskRetry;
+        // Optional pair. When both are set, an unhosted client is first offered
+        // ONE ordinary exit carried out by this launcher after an explicit
+        // "yes"; the manual Retry loop stays as the fallback.
+        internal Func<bool> AskAssistedExit;
+        internal Action<int> RequestExit;
         internal Func<long> Elapsed;
         internal Action<int> Delay;
         internal Action ClearUncommitted;
@@ -42,6 +50,11 @@ namespace DragonLauncher
     internal static class ExistingClientStartup
     {
         internal const int AutomaticTimeoutMilliseconds=8000;
+        // Assisted exit: the request itself, then the wait for a verified absence.
+        internal const int AssistedExitMilliseconds=30000,AssistedSettleMilliseconds=15000;
+        // After-restart entry: how long the returning client may take to show its window.
+        internal const int RestartWindowMilliseconds=45000;
+        private static void Note(Action<string> log,string line){try{if(log!=null)log(line);}catch{}}
         internal static bool ShouldCoordinate(Settings settings,bool preview)
         {return !preview&&settings!=null&&String.IsNullOrWhiteSpace(settings.Exe)&&String.Equals(settings.AppId,BridgeClientIdentity.OfficialAppId,StringComparison.OrdinalIgnoreCase);}
         private static int Remaining(long deadline,long now)
@@ -121,9 +134,69 @@ namespace DragonLauncher
                     activations==0?"existing-window":"window-recovered",target);
             }catch(Exception error){return Result(hooks,log,started,activations,host,WarmStartupDecision.Unavailable,
                 error.GetBaseException() is TimeoutException?"observation-timeout":"identity-unavailable");}
+            return NeedsExit(hooks,log,started,activations,host);
+        }
 
+        // The official client restarts on its own after an update, without the
+        // wallpaper host. The retired host starts this entry once. It only
+        // observes and asks: no activation, no replay, and no cold start unless
+        // the user agrees to the exit. null means there is nothing to offer and
+        // nothing may be shown.
+        internal static WarmStartupResult<T> DecideAfterRestart<T>(bool wallpaper,WarmStartupHooks<T> hooks,Action<string> log=null) where T : class
+        {
+            long started=hooks.Elapsed(),deadline=started+RestartWindowMilliseconds;
+            WarmHostState host=WarmHostState.Unchecked;bool found=false;string outcome=wallpaper?null:"wallpaper-off";
+            try{
+                while(outcome==null){
+                    if(!Observe(hooks,deadline,scope=>hooks.IsRunning())){outcome="not-running";break;}
+                    T candidate=Observe(hooks,deadline,scope=>hooks.Find(scope));
+                    found=candidate!=null;
+                    if(found&&Observe(hooks,deadline,scope=>hooks.IsCurrent(candidate))){
+                        host=Observe(hooks,deadline,scope=>hooks.InspectHost(candidate));
+                        // A bootstrap window replaced meanwhile is looked up again.
+                        if(Observe(hooks,deadline,scope=>hooks.IsCurrent(candidate))){if(Managed(host))outcome="already-hosted";break;}
+                    }
+                    found=false;
+                    int delay=Math.Min(500,Remaining(deadline,hooks.Elapsed()));
+                    if(delay<=0){outcome="no-window";break;}
+                    hooks.Delay(delay);
+                }
+            }catch(Exception error){
+                outcome=!(error.GetBaseException() is TimeoutException)?"identity-unavailable":(found?"observation-timeout":"no-window");
+            }
+            if(outcome!=null){Note(log,"after-restart outcome="+outcome);return null;}
+            Note(log,"after-restart outcome=offer");
+            return NeedsExit(hooks,log,started,0,host);
+        }
+
+        private static WarmStartupResult<T> NeedsExit<T>(WarmStartupHooks<T> hooks,Action<string> log,long started,int activations,WarmHostState host) where T : class
+        {
             Record(hooks,log,started,activations,host,"needs-exit","host-unavailable");
             bool stillRunning=false;
+            if(hooks.AskAssistedExit!=null&&hooks.RequestExit!=null){
+                if(!hooks.AskAssistedExit())
+                    return Result(hooks,log,started,activations,host,WarmStartupDecision.Cancelled,"user-cancelled");
+                // The user asked this launcher to exit the client: one ordinary,
+                // unforced request. Whatever the request reports, only a fresh
+                // verified absence permits cold; anything else falls back to the
+                // manual loop below. A client that is still leaving can be
+                // unverifiable for a moment, so a failed read is simply repeated.
+                bool requested=false,present=false;string outcome=null;
+                try{hooks.RequestExit(AssistedExitMilliseconds);requested=true;}catch{}
+                long until=hooks.Elapsed()+AssistedSettleMilliseconds;
+                for(;;){
+                    try{
+                        if(!Observe(hooks,hooks.Elapsed()+AutomaticTimeoutMilliseconds,scope=>hooks.IsRunning())){outcome="exited";break;}
+                        present=true;
+                    }catch{}
+                    if(hooks.Elapsed()>=until)break;
+                    hooks.Delay(250);
+                }
+                if(outcome==null)outcome=requested&&present?"still-running":"failed";
+                Note(log,"assisted-exit outcome="+outcome);
+                if(outcome=="exited")return Result(hooks,log,started,activations,host,WarmStartupDecision.Cold,"manual-retry-cold");
+                stillRunning=true;Record(hooks,log,started,activations,host,"needs-exit","manual-retry-running");
+            }
             for(;;){
                 if(!hooks.AskRetry(stillRunning))
                     return Result(hooks,log,started,activations,host,WarmStartupDecision.Cancelled,"user-cancelled");
@@ -201,7 +274,23 @@ namespace DragonLauncher
             return System.Windows.Forms.MessageBox.Show(text,"Codex 动态壁纸",System.Windows.Forms.MessageBoxButtons.RetryCancel,
                 System.Windows.Forms.MessageBoxIcon.Information,System.Windows.Forms.MessageBoxDefaultButton.Button2)==System.Windows.Forms.DialogResult.Retry;
         }
-        internal static WarmStartupResult<ExistingReplayTarget> Resolve(Settings settings,string root,Action<string> log)
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int MessageBoxW(IntPtr owner,string text,string caption,uint type);
+        private static bool AskAssistedExit(bool afterRestart)
+        {
+            string text=(afterRestart?"Codex 刚才重新启动过（通常是刚更新完），这次启动没有接上动态壁纸。\n\n":
+                "当前 Codex 不是由本包建立的可验证壁纸会话（例如从官方图标打开，或更新后自己重新启动过）；仅重播动画不会启用动态壁纸。\n\n")+
+                "要现在退出 Codex，并带启动动画和壁纸重新启动吗？\n\n"+
+                "退出会中断 Codex 里正在本机运行的任务，请先确认可以中断。\n\n"+
+                "“是”：按正常方式请求 Codex 退出（不强制结束进程），退出后从本包重新启动。\n"+
+                "“否”：保留当前的 Codex，不做任何改动。";
+            // MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST. The after-restart
+            // entry has no foreground right, so the box must stay visible without
+            // taking focus; the default answer keeps the client.
+            return MessageBoxW(IntPtr.Zero,text,"Codex 动态壁纸",0x00000004u|0x00000020u|0x00000100u|0x00040000u)==6;
+        }
+        // afterRestart: started by a retired host once the client came back on
+        // its own. A null result means there was nothing to offer.
+        internal static WarmStartupResult<ExistingReplayTarget> Resolve(Settings settings,string root,Action<string> log,bool afterRestart=false)
         {
             var clock=Stopwatch.StartNew();
             var search=new ExistingReplayTarget.UncommittedSearch(settings,root,log);
@@ -210,13 +299,67 @@ namespace DragonLauncher
                 IsRunning=()=>CodexDragon.Official.OfficialIdentityResolver.IsOfficialRunning(),
                 Activate=budget=>{AppActivation.OpenBounded(settings,budget);},
                 InspectHost=target=>InspectHost(settings,root,target,log),AskRetry=AskRetry,
+                AskAssistedExit=()=>AskAssistedExit(afterRestart),RequestExit=AssistedExit.Request,
                 Elapsed=()=>clock.ElapsedMilliseconds,Delay=Thread.Sleep,
                 ClearUncommitted=NativeHandoff.ClearUncommittedBridgeTarget,Read=BoundedRead
             };
+            if(afterRestart)return DecideAfterRestart(settings.WallpaperEnabled,hooks,log);
             var result=Decide(settings.WallpaperEnabled,hooks,log);
             if(result.Decision==WarmStartupDecision.Replay&&!result.Target.CommitSelection())
                 return Result(hooks,log,0,result.ActivationCount,result.HostState,WarmStartupDecision.Unavailable,"target-ended");
             return result;
+        }
+    }
+
+    // One ordinary application-exit request through the Windows Restart
+    // Manager: the end-session path that a sign-out, an installer or a Store
+    // update uses. RmForceShutdown is never set and no process is terminated,
+    // so a client that declines or does not answer simply stays up.
+    internal static class AssistedExit
+    {
+        // RM_UNIQUE_PROCESS: DWORD pid + FILETIME creation, 12 bytes.
+        [StructLayout(LayoutKind.Sequential)] internal struct UniqueProcess{public int Pid;public uint CreatedLow,CreatedHigh;}
+        [DllImport("rstrtmgr.dll",CharSet=CharSet.Unicode)] static extern int RmStartSession(out uint session,int flags,StringBuilder key);
+        [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint session);
+        [DllImport("rstrtmgr.dll",CharSet=CharSet.Unicode)] static extern int RmRegisterResources(uint session,uint fileCount,string[] files,uint processCount,[In] UniqueProcess[] processes,uint serviceCount,string[] services);
+        [DllImport("rstrtmgr.dll")] static extern int RmGetList(uint session,out uint needed,ref uint count,IntPtr list,ref uint reasons);
+        [DllImport("rstrtmgr.dll")] static extern int RmShutdown(uint session,uint flags,IntPtr status);
+        const int ProcessInfoBytes=668; // sizeof(RM_PROCESS_INFO)
+
+        internal static UniqueProcess Identify(int pid,long created)
+        {return new UniqueProcess{Pid=pid,CreatedLow=unchecked((uint)created),CreatedHigh=unchecked((uint)(created>>32))};}
+
+        // Returns the Restart Manager code; 0 means every registered process left.
+        internal static int Shutdown(UniqueProcess[] processes)
+        {
+            uint session;var key=new StringBuilder(64);
+            int code=RmStartSession(out session,0,key);if(code!=0)return code;
+            try{
+                code=RmRegisterResources(session,0,null,(uint)processes.Length,processes,0,null);if(code!=0)return code;
+                uint needed=0,count=0,reasons=0;
+                code=RmGetList(session,out needed,ref count,IntPtr.Zero,ref reasons);
+                if(code==234&&needed>0&&needed<=64){
+                    IntPtr list=Marshal.AllocHGlobal(checked((int)needed*ProcessInfoBytes));
+                    try{count=needed;code=RmGetList(session,out needed,ref count,list,ref reasons);}finally{Marshal.FreeHGlobal(list);}
+                }
+                if(code!=0)return code;
+                return RmShutdown(session,0,IntPtr.Zero);
+            }finally{RmEndSession(session);}
+        }
+
+        internal static void Request(int budget)
+        {
+            var targets=new List<UniqueProcess>();
+            var running=CodexDragon.Official.OfficialIdentityResolver.FindRunning();
+            // Identity leases keep package files open; release them before the client is asked to leave.
+            try{foreach(var item in running)targets.Add(Identify(item.Pid,item.Created));}
+            finally{foreach(var item in running)item.Dispose();}
+            if(targets.Count==0)return;
+            UniqueProcess[] processes=targets.ToArray();
+            Task<int> work=Task.Run(()=>Shutdown(processes));
+            work.ContinueWith(task=>{var ignored=task.Exception;},TaskContinuationOptions.OnlyOnFaulted);
+            if(!work.Wait(Math.Max(1,budget)))throw new TimeoutException("assisted-exit-timeout");
+            if(work.GetAwaiter().GetResult()!=0)throw new InvalidOperationException("assisted-exit-declined");
         }
     }
 }

@@ -191,6 +191,12 @@ internal static class PreparationDiagnostics {
         return FormatEvent(47,elapsed,0,null).TrimEnd('\r','\n')+" processExited=1 exitCodeKnown="+(known?"1":"0")+" processExitCode="+(known?code:0).ToString(System.Globalization.CultureInfo.InvariantCulture)+Environment.NewLine;
     }
     internal static void RecordProcessExit(long elapsed,bool known,uint code){try{Enqueue(FormatProcessExit(elapsed,known,code));}catch{}}
+    // followUp carries the RestartFollowUp.Run outcome (0..3).
+    internal static string FormatFollowUp(long elapsed,int outcome){
+        if(outcome<0||outcome>3)throw new ArgumentOutOfRangeException();
+        return FormatEvent(48,elapsed,0,null).TrimEnd('\r','\n')+" followUp="+outcome.ToString(System.Globalization.CultureInfo.InvariantCulture)+Environment.NewLine;
+    }
+    internal static void RecordFollowUp(long elapsed,int outcome){try{Enqueue(FormatFollowUp(elapsed,outcome));}catch{}}
     internal static string FormatInitialVisibility(int outcome,long elapsed,int reason,int hidden,int visible,bool markerOwned,bool complete=true){
         if(outcome<1||outcome>8||reason<0||reason>6||hidden<0||hidden>129||visible<0||visible>129)throw new ArgumentOutOfRangeException();
         return FormatEvent(49,elapsed,outcome,null).TrimEnd('\r','\n')+String.Format(System.Globalization.CultureInfo.InvariantCulture," releaseReason={0} eligibleHidden={1} visible={2} markerOwned={3} observationComplete={4}",reason,hidden,visible,markerOwned?1:0,complete?1:0)+Environment.NewLine;
@@ -419,6 +425,34 @@ internal sealed class PreparationSnapshotRecorder {
         try{if(finished||kind<1||kind>2)return;finished=true;if(last==null||count>=8)return;count++;record(last,elapsedMilliseconds,kind,count);}catch{}
     }
 }
+// After an update the official client is shut down and comes back on its own,
+// without this host. A retired host whose wallpaper had been revealed waits a
+// bounded time for that return and then starts the package entry once in its
+// ask-only mode. It never starts, activates or closes the client itself.
+internal static class RestartFollowUp {
+    internal const int ReturnWindowMilliseconds=30000,SettleMilliseconds=8000,PollMilliseconds=500;
+    internal static bool Eligible(bool isolated,bool processExited,bool enabled,bool revealed,string desiredMode){
+        return !isolated&&processExited&&enabled&&revealed&&desiredMode=="enabled";
+    }
+    // 0 = the client did not return, 1 = ask-only entry started, 2 = the entry
+    // could not be started, 3 = another host already owns the returned client.
+    internal static int Run(Func<bool> clientRunning,Func<bool> hostActive,Func<bool> start,Func<long> elapsed,Action<int> delay){
+        long deadline=elapsed()+ReturnWindowMilliseconds;
+        for(;;){
+            bool present;try{present=clientRunning();}catch{present=false;} // Unverifiable while the package is being serviced.
+            if(present){
+                // Let a returned client finish its own startup before anything
+                // is asked. Children of the client that just exited can still be
+                // listed for a moment; they are gone by the second look.
+                delay(SettleMilliseconds);
+                bool running;try{running=clientRunning();}catch{running=false;}
+                if(running){try{if(hostActive())return 3;return start()?1:2;}catch{return 2;}}
+            }
+            if(elapsed()>=deadline)return 0;
+            delay(PollMilliseconds);
+        }
+    }
+}
 internal static class Program {
     [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint pid);
     static string directory=AppDomain.CurrentDomain.BaseDirectory;
@@ -445,6 +479,22 @@ internal static class Program {
     static Mutex LaunchLock(string session,bool isolated){
         var security=new MutexSecurity();security.SetAccessRuleProtection(true,false);using(var identity=WindowsIdentity.GetCurrent()){security.AddAccessRule(new MutexAccessRule(identity.User,MutexRights.FullControl,AccessControlType.Allow));}bool created;
         return new Mutex(false,"Local\\CodexDragon.Wallpaper.Launch."+ControlPipe.SidHash+(isolated?"."+session:""),out created,security);
+    }
+    // A live host holds the launch lock for its whole lifetime.
+    static bool HostActive(string session){
+        using(var gate=LaunchLock(session,false)){
+            bool free;try{free=gate.WaitOne(0);}catch(AbandonedMutexException){free=true;}
+            if(!free)return true;
+            try{gate.ReleaseMutex();}catch{}
+            return false;
+        }
+    }
+    static bool StartFollowUp(){
+        var start=new ProcessStartInfo{FileName=Files.Regular(Path.Combine(directory,"Launch.exe")),WorkingDirectory=directory,Arguments="--after-restart",
+            UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden};
+        start.EnvironmentVariables.Clear();
+        foreach(var item in HostEnvironment.Build(null))start.EnvironmentVariables[item.Key]=item.Value;
+        using(var process=Process.Start(start))return process!=null;
     }
     static void GateIsolated(){
         // The outer supervisor assigns this host to its Job BEFORE sending START.
@@ -515,9 +565,18 @@ internal static class Program {
         }finally{
             if(owned!=null&&owned.ProcessExitState==1){uint exitCode;bool known=owned.TryGetExitCode(out exitCode);PreparationDiagnostics.RecordProcessExit(startupClock.ElapsedMilliseconds,known,exitCode);}
             PreparationDiagnostics.RecordEvent(32,startupClock.ElapsedMilliseconds,0,null);
+            bool followUp=false;
+            try{lock(state.Gate){followUp=RestartFollowUp.Eligible(isolated,owned!=null&&owned.ProcessExitState==1,config!=null&&config.Enabled,state.RevealEverRequested,state.DesiredMode);}}catch{}
             if(config!=null)config.ReleaseOfficial();
             // At this point a successfully spawned official process has exited.
             if(owned!=null)owned.Dispose();if(control!=null)control.Dispose();if(published)RemoveDiscovery(session,state);if(locked&&launch!=null)try{launch.ReleaseMutex();}catch{}if(launch!=null)launch.Dispose();
+            // Every pipe, lock and handle of this host is released above, so this
+            // bounded wait can never block or confuse a new launch.
+            if(followUp){
+                var followClock=Stopwatch.StartNew();
+                int outcome=RestartFollowUp.Run(()=>{int pid;long created;return ExistingOfficial(out pid,out created);},()=>HostActive(session),StartFollowUp,()=>followClock.ElapsedMilliseconds,Thread.Sleep);
+                PreparationDiagnostics.RecordFollowUp(startupClock.ElapsedMilliseconds,outcome);
+            }
             PreparationDiagnostics.FlushOnExit();
         }
     }

@@ -62,6 +62,29 @@ public static class HostLifecycleEvidenceTests {
             typeof(CdpTransport).GetMethod("Fail",Hidden).Invoke(cdp,new object[]{33});Check(cdp.FaultCode==35,"terminal first cause overwritten");
             cdp.Signal-=handler;state.Work.Dispose();state.TerminalRead.Dispose();
         }
+        {
+            // Retired-host follow-up after the client returns on its own. Pure
+            // decision fixtures: a fake clock, no process and no package entry.
+            Check(RestartFollowUp.Eligible(false,true,true,true,"enabled"),"revealed wallpaper whose client exited is followed up");
+            Check(!RestartFollowUp.Eligible(true,true,true,true,"enabled")&&!RestartFollowUp.Eligible(false,false,true,true,"enabled")&&!RestartFollowUp.Eligible(false,true,false,true,"enabled"),"isolated, still-running or wallpaper-off hosts never follow up");
+            Check(!RestartFollowUp.Eligible(false,true,true,false,"enabled")&&!RestartFollowUp.Eligible(false,true,true,true,"disabled")&&!RestartFollowUp.Eligible(false,true,true,true,"user-paused"),"never-revealed or user-disabled wallpaper never follows up");
+            long now=0;int looks=0,starts=0,hostChecks=0;Func<long> time=()=>now;Action<int> wait=ms=>now+=ms;
+            Func<bool> started=()=>{starts++;return true;};Func<bool> noHost=()=>{hostChecks++;return false;};
+            Check(RestartFollowUp.Run(()=>{looks++;return false;},noHost,started,time,wait)==0&&starts==0&&hostChecks==0,"a client that stays away starts nothing");
+            Check(now>=RestartFollowUp.ReturnWindowMilliseconds&&now<=RestartFollowUp.ReturnWindowMilliseconds+RestartFollowUp.PollMilliseconds&&looks>10,"the wait for a return is bounded");
+            now=0;looks=0;
+            Check(RestartFollowUp.Run(()=>++looks>=3,noHost,started,time,wait)==1&&starts==1&&hostChecks==1,"a returned client starts the ask-only entry exactly once");
+            Check(now>=RestartFollowUp.SettleMilliseconds&&looks==4,"the returned client is given time to settle and is looked at again");
+            now=0;looks=0;starts=0;
+            Check(RestartFollowUp.Run(()=>++looks==1,noHost,started,time,wait)==0&&starts==0,"leftover children of the exited client are not mistaken for a return");
+            now=0;looks=0;
+            Check(RestartFollowUp.Run(()=>{if(++looks<3)throw new InvalidOperationException();return true;},noHost,started,time,wait)==1&&starts==1,"an unverifiable servicing window is waited out");
+            now=0;starts=0;
+            Check(RestartFollowUp.Run(()=>true,()=>true,started,time,wait)==3&&starts==0,"a client another host already owns is left alone");
+            Check(RestartFollowUp.Run(()=>true,noHost,()=>false,time,wait)==2&&RestartFollowUp.Run(()=>true,noHost,()=>{throw new IOException();},time,wait)==2,"an entry that cannot start is reported, not retried");
+            for(int outcome=0;outcome<=3;outcome++){string line=PreparationDiagnostics.FormatFollowUp(40,outcome);Check(line.Contains("phase=48 ")&&line.Contains(" code=0 ")&&line.TrimEnd().EndsWith("followUp="+outcome)&&line.Length<512,"follow-up evidence incorrect");}
+            Reject(()=>PreparationDiagnostics.FormatFollowUp(0,4));Reject(()=>PreparationDiagnostics.FormatFollowUp(0,-1));
+        }
         PreparationDiagnostics.RecordProcessExit(100,true,0);var clock=Stopwatch.StartNew();PreparationDiagnostics.FlushOnExit();Check(clock.ElapsedMilliseconds<1000,"termination flush unbounded");
         var log=File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"output","wallpaper-readiness.log"));
         foreach(string kind in new[]{"target-detached","target-crashed","inspector-detached","transport-fault"})Check(log.Split(new[]{"lossKind="+kind},StringSplitOptions.None).Length-1==1,"loss missing or duplicate "+kind);

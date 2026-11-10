@@ -314,7 +314,10 @@ namespace DragonLauncher
                 bool eyeTest = Array.IndexOf(args, "--eye-test") >= 0;
                 bool lineTest = Array.IndexOf(args, "--line-test") >= 0;
                 bool replayExisting = Array.IndexOf(args, "--replay-existing") >= 0;
-                if(replayExisting&&(preview||render>=0||selfTest||eyeTest||lineTest||Array.IndexOf(args,"--activation-test")>=0))
+                // Started once by a retired wallpaper host after the client came
+                // back on its own. This entry may only ask; see DecideAfterRestart.
+                bool afterRestart = Array.IndexOf(args, "--after-restart") >= 0;
+                if((replayExisting||afterRestart)&&(preview||render>=0||selfTest||eyeTest||lineTest||Array.IndexOf(args,"--activation-test")>=0))
                     throw new ArgumentException("Existing-client replay cannot be combined with preview or diagnostic modes.");
                 if (Array.IndexOf(args, "--activation-test") >= 0)
                 {
@@ -380,8 +383,10 @@ namespace DragonLauncher
                         // Reclassify every real official entry before any cover
                         // or input guard, including an app that opened meanwhile.
                         if(ExistingClientStartup.ShouldCoordinate(config,preview)){
-                            var warm=ExistingClientStartup.Resolve(config,root,message=>LauncherDiagnostics.Write("handoff-latest.log",message));
+                            var warm=ExistingClientStartup.Resolve(config,root,message=>LauncherDiagnostics.Write("handoff-latest.log",message),afterRestart);
+                            if(warm==null)return 0; // After-restart entry: nothing to offer, nothing shown.
                             if(warm.Decision==WarmStartupDecision.Cancelled)return 77;
+                            if(afterRestart&&warm.Decision!=WarmStartupDecision.Cold)return 76; // Uninvited entry never reports or replays.
                             if(warm.Decision==WarmStartupDecision.Unavailable){
                                 System.Windows.MessageBox.Show("未能在限定时间内安全取得可用的 Codex 窗口或壁纸会话。\n\n"+
                                     "本次已停止自动尝试，没有关闭或终止 Codex，也不会重复发送启动请求。若刚才的系统激活稍后完成，Codex 仍可正常使用。\n\n"+
@@ -394,6 +399,7 @@ namespace DragonLauncher
                                 RecordStartupStage("replay-existing-window-pinned",startupTimer);
                             }
                         }
+                        else if(afterRestart)return 0; // Only the coordinated official entry is followed up.
                         else if(replayExisting){
                             var existing=ExistingReplayTarget.Find(config,root,message=>LauncherDiagnostics.Write("handoff-latest.log",message));
                             if(existing==null){

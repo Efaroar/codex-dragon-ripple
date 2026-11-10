@@ -82,7 +82,7 @@ foreach($name in $codeFiles){Copy-Item -LiteralPath (Join-Path $source $name) -D
 foreach($folder in @('src','wallpaper-host-src','packaging','build-inputs','tests','docs')){Copy-Item -LiteralPath (Join-Path $source $folder) -Destination $codeTarget -Recurse}
 Write-Utf8 (Join-Path $output 'build/build-receipt.json') (@{schemaVersion=1;compiler='Windows .NET Framework 4.x csc.exe';components=@($compiled);sourcePathsAreRelative=$true;fullMediaVerified=$true}|ConvertTo-Json -Depth 6)
 $records=@(Get-ChildItem -LiteralPath $output -Recurse -File|Sort-Object FullName|ForEach-Object {[ordered]@{path=$_.FullName.Substring($output.Length+1).Replace('\','/');bytes=$_.Length;sha256=Get-Sha256 $_.FullName}})
-Write-Utf8 (Join-Path $output 'release-manifest.json') (@{schemaVersion=1;product='CodexDragonPublic';version='34.16.0.3-window-replacement';files=$records}|ConvertTo-Json -Depth 6)
+Write-Utf8 (Join-Path $output 'release-manifest.json') (@{schemaVersion=1;product='CodexDragonPublic';version='34.16.0.4-after-restart';files=$records}|ConvertTo-Json -Depth 6)
 Test-PackageFiles $output (Read-PackageManifest $output)
 if(-not $SkipZip) {
     $zip=$output+'.zip';if(Test-Path -LiteralPath $zip){throw 'ZIP already exists; choose a fresh output directory.'}
