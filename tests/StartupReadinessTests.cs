@@ -43,7 +43,7 @@ public static class StartupReadinessTests {
    switch(r.Kind){
     case "discover":Reply(r,Json.Obj("targetInfos",new object[]{Json.Obj("targetId","fixture_target","type","page","url","app://-/index.html")}));break;
     case "target-attach":Reply(r,Json.Obj("sessionId","fixture_session"));break;
-    case "root":Value(r,Json.Obj("rootReady",true,"bodyReady",true));break;
+    case "root":Value(r,Json.Obj("rootReady",true,"bodyReady",true,"mainShellReady",true));break;
     case "preflight":Value(r,Json.Obj("namespaceFree",true,"ownNodeCount",0));break;
     case "install":Value(r,Json.Obj("ok",true,"code","installed"));break;
     case "binding":case "files":Reply(r,Json.Obj());break;
@@ -84,6 +84,7 @@ public static class StartupReadinessTests {
    Transport=(CdpTransport)FormatterServices.GetUninitializedObject(typeof(CdpTransport));Set(Transport,"client",owned);Set(Transport,"gate",new object());Set(Transport,"writeGate",new object());
    var field=typeof(CdpTransport).GetField("pending",Private);field.SetValue(Transport,Activator.CreateInstance(field.FieldType));
    State=new HostState();Session=new WallpaperSession(Transport,State,new Configuration{Enabled=true,Media="fixture.mp4",Renderer="({ok:true,code:'installed'})"},false);
+   Transport.Signal+=(Action<string,string>)Delegate.CreateDelegate(typeof(Action<string,string>),Session,typeof(WallpaperSession).GetMethod("OnSignal",Private));
   }
   internal void EnablePressure(){Memory=new MemoryPressureMonitor(State.Work,new ManualResetEvent(false),new ManualResetEvent(false),()=>Pressure,()=>!Pressure);Set(Session,"preparationMemory",Memory);}
   internal HostFailure Prepare(){try{typeof(WallpaperSession).GetMethod("Prepare",Private).Invoke(Session,null);return null;}catch(TargetInvocationException e){var failure=e.InnerException as HostFailure;if(failure==null)throw;return failure;}}
@@ -97,7 +98,7 @@ public static class StartupReadinessTests {
   Results.Add(Json.Obj("case",name,"passed",true,"phase",Get(f.Session,"phase"),"code",error==null?0:error.Code,"timeoutStage",error==null?0:error.TimeoutStage,"elapsedMs",elapsed,"shellElapsedMs",f.Peer.ShellClock==null?0:f.Peer.ShellClock.ElapsedMilliseconds,"layoutElapsedMs",f.Peer.LayoutClock==null?0:f.Peer.LayoutClock.ElapsedMilliseconds,"counts",f.Peer.Counts,"lateResponses",f.Transport.LateResponses));
  }}
  static void SlowRead(string root,string kind){Case(root,kind+"-delayed-response-recovers",f=>{
-  f.Peer.Intercept=r=>{if(r.Kind!=kind)return false;if(r.Number==1){f.Peer.Value(r,kind=="root"?Json.Obj("rootReady",true,"bodyReady",true):f.Peer.Status(kind=="media-status"),1800);return true;}if(r.Number==2){f.Peer.Value(r,kind=="root"?Json.Obj("rootReady",true,"bodyReady",true):f.Peer.Status(kind=="media-status"),400);return true;}return false;};
+  f.Peer.Intercept=r=>{if(r.Kind!=kind)return false;if(r.Number==1){f.Peer.Value(r,kind=="root"?Json.Obj("rootReady",true,"bodyReady",true,"mainShellReady",true):f.Peer.Status(kind=="media-status"),1800);return true;}if(r.Number==2){f.Peer.Value(r,kind=="root"?Json.Obj("rootReady",true,"bodyReady",true,"mainShellReady",true):f.Peer.Status(kind=="media-status"),400);return true;}return false;};
  },(f,e,ms)=>{Success(f,e,ms);Check(f.Peer.Count(kind)==2&&f.Transport.LateResponses==1,"slow observation not retried or old response accepted");Check(ms>=1900&&ms<3200,"retry timing unexpected");});}
  static void Silence(string root,string kind,int phase,int budget){Case(root,kind+"-permanent-response-silence",f=>f.Peer.Intercept=r=>r.Kind==kind,(f,e,ms)=>{
   Failure(f,e,phase,37);Check(e.TimeoutStage==3&&!f.Transport.Faulted,"response silence classification changed");Check(ms>=budget-150&&ms<budget+1300,"observation reset total budget");Check(f.Peer.Count(kind)>=2&&f.Peer.Count(kind)<=9,"unbounded retries");});}
@@ -109,6 +110,21 @@ public static class StartupReadinessTests {
  },(f,e,ms)=>{if(expected==0)Check(e==null&&f.State.Disabled&&!f.State.Ready,"disable did not return safely");else Failure(f,e,6,expected);Check(f.Peer.Count("layout")==1&&f.Peer.Count("document")==0,"invalid context continued");Check(ms<1300,"context rejection delayed");});}
  public static int Main(string[] args){try{
   string root=args[0];Directory.CreateDirectory(root);
+  using(var f=new Fixture(root)){
+   f.Peer.Intercept=r=>{
+    if(r.Kind!="root"||r.Number!=1)return false;
+    byte[] signal=Encoding.UTF8.GetBytes(Json.Serializer().Serialize(Json.Obj("method","Target.detachedFromTarget","params",Json.Obj("sessionId","fixture_session"))));
+    typeof(CdpTransport).GetMethod("Frame",Private).Invoke(f.Transport,new object[]{signal,signal.Length});
+    f.Peer.Reply(r,Json.Obj("code",-32000,"message","target closed"),0,null,true);return true;
+   };
+   var clock=Stopwatch.StartNew();var error=f.Prepare();Success(f,error,clock.ElapsedMilliseconds);
+   Check(f.Peer.Count("target-attach")==2&&f.Peer.Count("install")==1&&f.Peer.Count("files")==1,"bootstrap replacement replayed renderer mutation");
+   Results.Add(Json.Obj("case","bootstrap-detach-before-injection-recovers","passed",true,"attachCount",2,"installCount",1));
+  }
+  Case(root,"wait-for-main-shell-before-injection",f=>f.Peer.Intercept=r=>{
+   if(r.Kind!="root"||r.Number!=1)return false;
+   f.Peer.Value(r,Json.Obj("rootReady",true,"bodyReady",true,"mainShellReady",false));return true;
+  },(f,e,ms)=>{Success(f,e,ms);Check(f.Peer.Count("root")==2&&ms>=150,"injected into bootstrap shell");});
   Case(root,"normal-full-preparation",null,Success);
   foreach(string kind in new[]{"root","layout","media-status"})SlowRead(root,kind);
   Case(root,"layout-ready-at-8100ms-borrows-root-slack",f=>f.Peer.Intercept=r=>{
@@ -116,13 +132,13 @@ public static class StartupReadinessTests {
    if(elapsed<5700){var value=f.Peer.Status(false);value["layoutSupported"]=false;f.Peer.Value(r,value);}
    else f.Peer.Value(r,f.Peer.Status(false),Math.Max(0,8100-(int)elapsed));return true;
   },(f,e,ms)=>{Success(f,e,ms);Check(ms>=8000&&ms<10500&&f.Transport.LateResponses>=1,"unused root slack not applied");});
-  Case(root,"root-never-ready-stops-at-4s",f=>f.Peer.Intercept=r=>{if(r.Kind!="root")return false;f.Peer.Value(r,Json.Obj("rootReady",false,"bodyReady",true));return true;},(f,e,ms)=>{Failure(f,e,2,63);Check(ms>=3900&&ms<5200&&f.Peer.Count("install")==0,"root budget changed");});
+  Case(root,"root-never-ready-stops-at-12s",f=>f.Peer.Intercept=r=>{if(r.Kind!="root")return false;f.Peer.Value(r,Json.Obj("rootReady",false,"bodyReady",true,"mainShellReady",true));return true;},(f,e,ms)=>{Failure(f,e,2,63);Check(ms>=11800&&ms<13300&&f.Peer.Count("install")==0,"root budget changed");});
   Case(root,"slow-root-plus-install-and-layout-share-12s",f=>f.Peer.Intercept=r=>{
-   if(r.Kind=="root"){f.Peer.Value(r,Json.Obj("rootReady",f.Peer.ShellClock.ElapsedMilliseconds>=3000,"bodyReady",true));return true;}
+   if(r.Kind=="root"){f.Peer.Value(r,Json.Obj("rootReady",f.Peer.ShellClock.ElapsedMilliseconds>=3000,"bodyReady",true,"mainShellReady",true));return true;}
    if(r.Kind=="install"){f.Peer.Value(r,Json.Obj("ok",true,"code","installed"),1000);return true;}
    if(r.Kind=="layout"){var value=f.Peer.Status(false);value["layoutSupported"]=false;f.Peer.Value(r,value);return true;}return false;
   },(f,e,ms)=>{Failure(f,e,6,66);Check(ms>=11800&&ms<13300&&f.Peer.LayoutClock.ElapsedMilliseconds<8500,"root/mutations/layout reset shared budget");Check(f.Peer.Count("document")==0,"unsupported layout bound files");});
-  Silence(root,"root",2,4000);Silence(root,"layout",6,12000);Silence(root,"media-status",10,8500);
+  Silence(root,"root",2,12000);Silence(root,"layout",6,12000);Silence(root,"media-status",10,8500);
   MutationTimeout(root,"install",4,2000);MutationTimeout(root,"configure",4,1500);MutationTimeout(root,"files",9,2000);MutationTimeout(root,"media-attach",10,1500);MutationTimeout(root,"renew",10,750);
   Case(root,"layout-guard-rejection",f=>f.Peer.Intercept=r=>{if(r.Kind!="layout")return false;f.Peer.Value(r,Json.Obj("targetAccepted",false,"guardMask",0));return true;},(f,e,ms)=>{Failure(f,e,6,62536);Check(f.Peer.Count("layout")==1,"guard rejection retried");});
   Case(root,"layout-wrong-session-response",f=>f.Peer.Intercept=r=>{if(r.Kind!="layout")return false;f.Peer.Value(r,f.Peer.Status(false),0,"wrong_session");return true;},(f,e,ms)=>{Failure(f,e,6,31);Check(f.Peer.Count("layout")==1,"wrong session retried");});

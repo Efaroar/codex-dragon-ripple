@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -96,6 +96,7 @@ internal sealed class WallpaperSession {
     readonly Func<WaitHandle,MemoryPressureMonitor> memoryFactory=MemoryPressureMonitor.Create;
     readonly Stopwatch preparationClock=Stopwatch.StartNew();volatile bool transportLost,targetLost;long observationStarted,observationReceived;MemoryPressureMonitor preparationMemory;
     bool mediaAttachStarted,preparationPressured;int lossEvidenceMask;
+    readonly object targetGate=new object();
     sealed class PreparationSuspended:Exception {}
     readonly PreparationSnapshotRecorder preparationSnapshots=new PreparationSnapshotRecorder();
     readonly RotationSnapshotRecorder rotationSnapshots=new RotationSnapshotRecorder();
@@ -112,7 +113,7 @@ internal sealed class WallpaperSession {
     void RecordPressure(string value,MemoryPressureMonitor memory){PreparationDiagnostics.RecordMemoryPressure(value,preparationClock.ElapsedMilliseconds,memory==null?-1:memory.AvailableCommitBytes,memory==null?-1:memory.TotalCommitBytes);}
     void SetPhase(int next){if(phase==next)return;phase=next;PreparationDiagnostics.Record(phase,preparationClock.ElapsedMilliseconds,0);}
     const string Key="window.__codexDragonWallpaperV1";
-    const string RootReady="(() => ({rootReady:!!document.getElementById('root'),bodyReady:!!document.body}))()";
+    const string RootReady="(() => ({rootReady:!!document.getElementById('root'),bodyReady:!!document.body,mainShellReady:!!document.querySelector('#root main[data-app-shell-main-surface=\"default\"],#root [data-app-shell-frame=\"true\"][data-app-shell-page-surface=\"true\"] > [data-app-shell-workspace-row=\"true\"]')}))()";
     const string LayoutObservation="(() => {const s=window.__codexDragonWallpaperV1.status(),m=document.querySelectorAll('#root main[data-app-shell-main-surface=\"default\"]'),f=document.querySelectorAll('#root [data-app-shell-frame=\"true\"]');let active=0,activeFrames=0,rows=0;for(let i=0;i<Math.min(m.length,129);i++)if(!m[i].closest('[data-app-shell-active-page=\"false\"]'))active++;for(let i=0;i<Math.min(f.length,129);i++){if(f[i].closest('[data-app-shell-active-page=\"false\"]'))continue;activeFrames++;for(let k=0;k<Math.min(f[i].children.length,129);k++)if(f[i].children[k].getAttribute('data-app-shell-workspace-row')==='true')rows++;}return Object.assign(s,{layoutWindowElectron:document.documentElement.getAttribute('data-codex-window-type')==='electron',layoutMainCount:Math.min(m.length,129),layoutActiveMainCount:active,layoutFrameCount:Math.min(f.length,129),layoutActiveFrameCount:activeFrames,layoutWorkspaceRowCount:Math.min(rows,129)});})()";
     const string Preflight="(() => ({namespaceFree:!('__codexDragonWallpaperV1' in window),ownNodeCount:['codex-dragon-stage-v1','codex-dragon-file-v1','codex-dragon-style-v1'].filter(id=>document.getElementById(id)).length}))()";
     // The initial hidden stage belongs to the verified workspace surface and
@@ -124,7 +125,7 @@ internal sealed class WallpaperSession {
     internal WallpaperSession(CdpTransport transport,HostState status,Configuration settings,bool test){cdp=transport;state=status;config=settings;isolated=test;}
     void OnSignal(string kind,string eventSession){
         if(kind=="transport-fault"){RecordLoss("transport-fault");transportLost=true;state.Stale(kind);}
-        else if(session!=null&&eventSession==session){if(kind=="target-lost"){RecordLoss(cdp.TargetLossKind==1?"target-detached":cdp.TargetLossKind==2?"target-crashed":cdp.TargetLossKind==3?"inspector-detached":"unknown");targetLost=true;state.Stale(kind);}state.Work.Set();}
+        else lock(targetGate){if(session!=null&&eventSession==session){if(kind=="target-lost"){RecordLoss(cdp.TargetLossKind==1?"target-detached":cdp.TargetLossKind==2?"target-crashed":cdp.TargetLossKind==3?"inspector-detached":"unknown");targetLost=true;state.Stale(kind);}state.Work.Set();}}
     }
     void RecordLoss(string kind){
         // Preserve a later crash notification after detach, but never emit an
@@ -248,11 +249,17 @@ internal sealed class WallpaperSession {
         finally{PreparationDiagnostics.RecordTargetRequest(kind,request.ElapsedMilliseconds,budget,code,stage,cdp);}
     }
     const int ColdTargetBudgetMilliseconds=30000,TargetReadBudgetMilliseconds=2000,SlowTargetReadBudgetMilliseconds=4000,TargetAttachBudgetMilliseconds=12000;
+    internal static bool AuxiliaryTarget(Dictionary<string,object> target){
+        const string prefix="app://-/index.html?initialRoute=";
+        string url=Json.Text(target,"url");
+        if(url==null||!url.StartsWith(prefix,StringComparison.Ordinal))return false;
+        try{return Uri.UnescapeDataString(url.Substring(prefix.Length))=="/avatar-overlay";}catch{return false;}
+    }
     void WaitForTarget(Stopwatch clock,int delay){
         var wait=Stopwatch.StartNew();
         // Bounded, non-spinning waits; do not consume control notifications.
         while(!Disabled&&!cdp.Faulted){
-            int left=Math.Min(Deadline.Remaining(ColdTargetBudgetMilliseconds,clock.ElapsedMilliseconds),Deadline.Remaining(delay,wait.ElapsedMilliseconds));
+            int left=Math.Min(Deadline.Remaining(ColdTargetBudgetMilliseconds,preparationClock.ElapsedMilliseconds),Math.Min(Deadline.Remaining(ColdTargetBudgetMilliseconds,clock.ElapsedMilliseconds),Deadline.Remaining(delay,wait.ElapsedMilliseconds)));
             if(left<=0)return;Thread.Sleep(Math.Min(50,left));
         }
     }
@@ -261,9 +268,9 @@ internal sealed class WallpaperSession {
         // discovery limit. This one absolute horizon includes every read, wait
         // and the single attach; it never resets or changes the film's deadline.
         var clock=Stopwatch.StartNew();string id=null;int readBudget=TargetReadBudgetMilliseconds;
-        while(clock.ElapsedMilliseconds<ColdTargetBudgetMilliseconds&&!Disabled){
+        while(clock.ElapsedMilliseconds<ColdTargetBudgetMilliseconds&&preparationClock.ElapsedMilliseconds<ColdTargetBudgetMilliseconds&&!Disabled){
             CheckPreparationResources();
-            int left=Deadline.Remaining(ColdTargetBudgetMilliseconds,clock.ElapsedMilliseconds);if(left<=0)break;
+            int left=Math.Min(Deadline.Remaining(ColdTargetBudgetMilliseconds,clock.ElapsedMilliseconds),Deadline.Remaining(ColdTargetBudgetMilliseconds,preparationClock.ElapsedMilliseconds));if(left<=0)break;
             Dictionary<string,object> response;
             try{response=TargetRequest(1,Json.Obj(),Math.Min(readBudget,left));}
             catch(HostFailure error){
@@ -280,19 +287,32 @@ internal sealed class WallpaperSession {
             }
             readBudget=TargetReadBudgetMilliseconds;
             var values=Json.Get(response,"targetInfos") as IEnumerable;if(values==null)throw new HostFailure(62);
-            int found=0;foreach(var value in values){var target=value as Dictionary<string,object>;if(target!=null&&AcceptedTarget(target)){found++;id=Json.Text(target,"targetId");}}
+            int found=0;foreach(var value in values){var target=value as Dictionary<string,object>;if(target!=null&&AcceptedTarget(target)&&!AuxiliaryTarget(target)){found++;id=Json.Text(target,"targetId");}}
             if(found>1)throw new HostFailure(62);if(found==1)break;WaitForTarget(clock,500);
         }
         CheckPreparationResources();
-        int remaining=Deadline.Remaining(ColdTargetBudgetMilliseconds,clock.ElapsedMilliseconds);
+        int remaining=Math.Min(Deadline.Remaining(ColdTargetBudgetMilliseconds,clock.ElapsedMilliseconds),Deadline.Remaining(ColdTargetBudgetMilliseconds,preparationClock.ElapsedMilliseconds));
         if(id==null||Disabled||transportLost||remaining<=0)throw new HostFailure(62);
         // Attach mutates CDP state: issue it ONCE, using only the time left in
         // the same startup budget. A timeout must never attach a second time.
-        var attached=TargetRequest(2,Json.Obj("targetId",id,"flatten",true),Math.Min(TargetAttachBudgetMilliseconds,remaining));session=Json.Text(attached,"sessionId");
+        var attached=TargetRequest(2,Json.Obj("targetId",id,"flatten",true),Math.Min(TargetAttachBudgetMilliseconds,remaining));lock(targetGate){session=Json.Text(attached,"sessionId");}
         if(!Regex.IsMatch(session??"","^[A-Za-z0-9_-]{1,128}$"))throw new HostFailure(62);
     }
     void Prepare(){
-        try{PrepareCore();}
+        try{
+            for(int replacement=0;;replacement++){
+                try{PrepareCore();break;}
+                catch(HostFailure error){
+                    // Recent clients replace the bootstrap BrowserWindow. Only
+                    // retry its confirmed detach BEFORE renderer/file mutation.
+                    // An attach timeout, crash, navigation, or live-session loss
+                    // is still terminal; all replacements share one 30s horizon.
+                    if((error.Code!=72&&error.Code!=32)||!targetLost||cdp.TargetLossKind!=1||installed||mediaAttachStarted||
+                        transportLost||cdp.Faulted||Disabled||replacement>=2||preparationClock.ElapsedMilliseconds>=ColdTargetBudgetMilliseconds)throw;
+                    lock(targetGate){session=null;targetLost=false;}
+                }
+            }
+        }
         catch(PreparationSuspended){
             if(Disabled)return;
             string trustedSession=session,generation=state.DocumentGeneration;
@@ -309,11 +329,11 @@ internal sealed class WallpaperSession {
     void PrepareCore(){
         CheckPreparationResources();
         SetPhase(1);SelectTarget();SetPhase(2);var shellClock=Stopwatch.StartNew();var clock=Stopwatch.StartNew();bool rootReady=false;HostFailure lastGuard=null;
-        while(clock.ElapsedMilliseconds<4000&&!Disabled){
+        while(clock.ElapsedMilliseconds<12000&&preparationClock.ElapsedMilliseconds<ColdTargetBudgetMilliseconds&&!Disabled){
             CheckPreparationResources();
-            try{var ready=ReadPreparation(1,clock,4000);if(ready==null)return;if(Json.Bool(ready,"rootReady")&&Json.Bool(ready,"bodyReady")){rootReady=true;break;}}
+            try{var ready=ReadPreparation(1,clock,12000);if(ready==null)return;if(Json.Bool(ready,"rootReady")&&Json.Bool(ready,"bodyReady")&&(isolated||Json.Bool(ready,"mainShellReady"))){rootReady=true;break;}}
             catch(HostFailure e){if(e.Code<61000||e.Code>64999)throw;lastGuard=e;}
-            WaitForPreparation(clock,4000,200);
+            WaitForPreparation(clock,12000,200);
         }
         if(Disabled)return;
         if(!rootReady&&lastGuard!=null)throw lastGuard;

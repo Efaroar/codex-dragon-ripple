@@ -13,15 +13,55 @@ using System.Xml;
 using Microsoft.Win32.SafeHandles;
 
 namespace CodexDragon.Official {
+    // Invoke Windows' registered app execution alias, so CreateProcess keeps
+    // package identity AND the explicit inherited CDP handle list. Hold the
+    // verified reparse point against replacement until the child is attested.
+    public sealed class OfficialExecutionAlias : IDisposable {
+        SafeFileHandle handle;
+        public string Path { get; private set; }
+        OfficialExecutionAlias(string path,SafeFileHandle owned){Path=path;handle=owned;}
+        public static OfficialExecutionAlias Open(OfficialIdentitySnapshot official){
+            if(official==null||String.IsNullOrEmpty(official.InstallDirectory))throw new InvalidOperationException("official-alias-registration-missing");
+            var settings=new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null};
+            var doc=new XmlDocument{XmlResolver=null};
+            using(var reader=XmlReader.Create(System.IO.Path.Combine(official.InstallDirectory,"AppxManifest.xml"),settings))doc.Load(reader);
+            var nodes=doc.SelectNodes("/*[local-name()='Package']/*[local-name()='Applications']/*[local-name()='Application' and @Id='App']/*[local-name()='Extensions']/*[local-name()='Extension' and @Category='windows.appExecutionAlias']//*[local-name()='ExecutionAlias']");
+            if(nodes==null||nodes.Count!=1)throw new InvalidOperationException("official-alias-registration-ambiguous");
+            string name=((XmlElement)nodes[0]).GetAttribute("Alias");
+            if(!Regex.IsMatch(name,"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\\.exe$",RegexOptions.IgnoreCase))throw new InvalidOperationException("official-alias-name-invalid");
+            string path=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Microsoft","WindowsApps",OfficialIdentityResolver.PackageFamily,name);
+            var owned=CreateFile(path,0x80000000,1,IntPtr.Zero,3,0x00200000,IntPtr.Zero);
+            try {
+                if(owned.IsInvalid)throw new InvalidOperationException("official-alias-open-failed");
+                byte[] bytes=new byte[16384];uint size;
+                if(!DeviceIoControl(owned,0x000900a8,IntPtr.Zero,0,bytes,(uint)bytes.Length,out size,IntPtr.Zero)||
+                    !Matches(bytes,(int)size,official.Executable))throw new InvalidOperationException("official-alias-target-mismatch");
+                var result=new OfficialExecutionAlias(path,owned);owned=null;return result;
+            } finally {if(owned!=null)owned.Dispose();}
+        }
+        internal static bool Matches(byte[] bytes,int size,string executable){
+            if(bytes==null||size<14||size>bytes.Length||BitConverter.ToUInt32(bytes,0)!=0x8000001b||
+                BitConverter.ToUInt16(bytes,4)+8!=size||BitConverter.ToUInt32(bytes,8)!=3||(size-12)%2!=0)return false;
+            string text;
+            try{text=new UnicodeEncoding(false,false,true).GetString(bytes,12,size-12);}catch(DecoderFallbackException){return false;}
+            var fields=text.Split('\0');
+            return fields.Length==5&&fields[0]==OfficialIdentityResolver.PackageFamily&&fields[1]==OfficialIdentityResolver.PackageFamily+"!App"&&
+                String.Equals(fields[2],executable,StringComparison.OrdinalIgnoreCase)&&fields[3]=="0"&&fields[4]=="";
+        }
+        public void Dispose(){var owned=Interlocked.Exchange(ref handle,null);if(owned!=null)owned.Dispose();}
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern SafeFileHandle CreateFile(string path,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
+        [DllImport("kernel32.dll",SetLastError=true)]static extern bool DeviceIoControl(SafeFileHandle handle,uint code,IntPtr input,uint inputSize,byte[] output,uint outputSize,out uint returned,IntPtr overlapped);
+    }
     public sealed class OfficialIdentitySnapshot : IDisposable {
         private OfficialIdentityResolver.IdentityLease lease;
         public string PackageFullName { get; private set; }
         public string Executable { get; private set; }
+        public string InstallDirectory { get; private set; }
         public string Sha256 { get; private set; }
         public long Created { get; private set; }
         public int Pid { get; private set; }
         internal OfficialIdentitySnapshot(OfficialIdentityResolver.IdentityLease owned,int pid,long created) {
-            lease=owned;PackageFullName=owned.Package;Executable=owned.Executable;Sha256=owned.Hash;Pid=pid;Created=created;
+            lease=owned;PackageFullName=owned.Package;Executable=owned.Executable;InstallDirectory=owned.Root;Sha256=owned.Hash;Pid=pid;Created=created;
         }
         public void Dispose() { var owned=Interlocked.Exchange(ref lease,null);if(owned!=null)OfficialIdentityResolver.Release(owned); }
     }
@@ -34,7 +74,7 @@ namespace CodexDragon.Official {
         private static readonly SemaphoreSlim TrustGate=new SemaphoreSlim(1,1);
         internal sealed class PackageRecord { internal string FullName,Root,Executable;internal Version Version; }
         internal sealed class ProcessRecord { internal int Pid,Session;internal long Created;internal string Package,Executable;internal bool Window; }
-        internal sealed class IdentityLease { internal string Key,Package,Executable,Hash;internal FileStream File,Manifest;internal int References; }
+        internal sealed class IdentityLease { internal string Key,Package,Executable,Hash,Root;internal FileStream File,Manifest;internal int References; }
         private static InvalidOperationException Failure(string code) { return new InvalidOperationException(code); }
 
         // Keep diagnostics finite and independent of exception text/paths.
@@ -380,7 +420,7 @@ namespace CodexDragon.Official {
                 if(file.Length<=0||file.Length>2147483648L)throw Failure("official-executable-size-invalid");
                 VerifySignatureBounded(package.Executable);
                 string hash;using(var sha=SHA256.Create())hash=BitConverter.ToString(sha.ComputeHash(file)).Replace("-","");
-                var item=new IdentityLease{Key=key,Package=package.FullName,Executable=package.Executable,Hash=hash,File=file,Manifest=manifest,References=1};file=null;manifest=null;
+                var item=new IdentityLease{Key=key,Package=package.FullName,Executable=package.Executable,Root=package.Root,Hash=hash,File=file,Manifest=manifest,References=1};file=null;manifest=null;
                 lock(CacheGate){IdentityLease existing;if(Leases.TryGetValue(key,out existing)){existing.References++;item.File.Dispose();item.Manifest.Dispose();return existing;}Leases.Add(key,item);}
                 return item;
             }finally{if(file!=null)file.Dispose();if(manifest!=null)manifest.Dispose();}

@@ -908,6 +908,11 @@ namespace DragonLauncher
         private void PrepareTarget()
         {
             if(target==IntPtr.Zero || targetPreparationFailed)return;
+            // Do not resize the disposable bootstrap window. The authenticated
+            // main shell must have prepared its media before any native
+            // placement transaction can capture or change its saved bounds.
+            if(living!=null&&settings.WallpaperEnabled&&settings.ReplayTarget==null&&
+                (wallpaperSession==null||wallpaperSession.LastStatus==null||!wallpaperSession.LastStatus.Ready))return;
             if(targetPlacement==null){
                 // One overall living-startup budget, including activation time.
                 // Rediscovering/replacing a window never starts a new 90s wait.

@@ -239,7 +239,7 @@ internal sealed class OwnedClient : IDisposable {
         }}
         finally{lock(visibilityGate){try{if(OwnLiveProcess())ClearMarker();}catch{}Native.Close(ref launcherParent);visibilityStopped=true;}try{visibilityWake.Dispose();}catch{}}
     }
-    internal static OwnedClient Start(string exe,IDictionary<string,string> environment,string isolatedProfile,Action<int,long> created,Func<int> releaseRequested=null,Action<int,long> initialDiagnostic=null) {
+    internal static OwnedClient Start(string exe,IDictionary<string,string> environment,string isolatedProfile,Action<int,long> created,Func<int> releaseRequested=null,Action<int,long> initialDiagnostic=null,string launchEntry=null) {
         IntPtr childRead=IntPtr.Zero,parentWrite=IntPtr.Zero,parentRead=IntPtr.Zero,childWrite=IntPtr.Zero,list=IntPtr.Zero,handles=IntPtr.Zero,env=IntPtr.Zero;
         var sa=new Native.SecurityAttributes{Size=Marshal.SizeOf(typeof(Native.SecurityAttributes)),Inherit=true};
         Native.ProcessInformation pi=new Native.ProcessInformation();bool transferred=false,attributesInitialized=false;OwnedClient client=null;
@@ -253,7 +253,8 @@ internal sealed class OwnedClient : IDisposable {
             var block=new StringBuilder();foreach(var item in new SortedDictionary<string,string>(environment,StringComparer.OrdinalIgnoreCase))block.Append(item.Key).Append('=').Append(item.Value).Append('\0');block.Append('\0');
             env=Marshal.StringToHGlobalUni(block.ToString());
             var startup=new Native.StartupInfoEx();startup.Info.Size=Marshal.SizeOf(typeof(Native.StartupInfoEx));startup.Attributes=list;
-            string args=Native.Quote(exe)+" --remote-debugging-pipe --remote-debugging-io-pipes="+Native.PipeHandle(childRead)+","+Native.PipeHandle(childWrite);
+            string processEntry=launchEntry??exe;
+            string args=Native.Quote(processEntry)+" --remote-debugging-pipe --remote-debugging-io-pipes="+Native.PipeHandle(childRead)+","+Native.PipeHandle(childWrite);
             if(isolatedProfile!=null)args+=" --user-data-dir="+Native.Quote(isolatedProfile);
             var read=new FileStream(new SafeFileHandle(parentRead,true),FileAccess.Read,4096,false);parentRead=IntPtr.Zero;
             // A one-byte managed buffer prevents short NUL-framed CDP requests
@@ -263,7 +264,7 @@ internal sealed class OwnedClient : IDisposable {
             if(client.BeginInitialVisibility(releaseRequested,initialDiagnostic)){startup.Info.Flags=1;startup.Info.Show=0;}
             // No Job creation, breakaway flag, shell, TCP port, or inherited
             // miscellaneous handle. Child endpoints are the only handle list.
-            if(!Native.CreateProcessW(exe,new StringBuilder(args),IntPtr.Zero,IntPtr.Zero,true,0x00080000|0x00000400,env,Path.GetDirectoryName(exe),ref startup,out pi))throw new HostFailure(21);
+            if(!Native.CreateProcessW(processEntry,new StringBuilder(args),IntPtr.Zero,IntPtr.Zero,true,0x00080000|0x00000400,env,Path.GetDirectoryName(exe),ref startup,out pi))throw new HostFailure(21);
             lock(client.visibilityGate){client.ProcessHandle=pi.Process;client.Pid=(int)pi.Pid;transferred=true;
                 try{client.Created=Native.Creation(pi.Process);}catch{client.Created=0;}
                 if(!client.visibilityStopped&&client.visibilityWake!=null)try{client.visibilityWake.Set();}catch{}
@@ -281,6 +282,8 @@ internal sealed class OwnedClient : IDisposable {
         }
     }
     internal bool HasExited { get { return Native.WaitForSingleObject(ProcessHandle,0)==0; } }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern int GetPackageFullName(IntPtr process,ref uint length,StringBuilder name);
+    internal string PackageFullName {get{uint length=1024;var name=new StringBuilder((int)length);return GetPackageFullName(ProcessHandle,ref length,name)==0?name.ToString():null;}}
     // Retain the distinction between an observed exit and a missing/invalid
     // wait handle. Diagnostics must not turn uncertainty into client closure.
     internal int ProcessExitState { get { lock(visibilityGate){

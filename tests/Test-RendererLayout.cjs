@@ -66,6 +66,19 @@ const native=`html,body,#root{height:700px;width:1000px;margin:0}#outer{height:7
   await page.evaluate(()=>{const n=document.getElementById('composer').cloneNode(true);n.id='seventeenth';document.getElementById('footerwrap').append(n);});
   check('Composer bound of 16 enforced',(await state()).layoutReason,'composer-ambiguous');
   for(const engine of ['electron','tauri','wry','webview','browser',null]){const s=await setup({engine});check(String(engine)+' strict shape accepted',s.layoutSupported);check(String(engine)+' ready reason',s.layoutReason,'ready');check(String(engine)+' frame transparent',await bg('outer'),'rgba(0, 0, 0, 0)');}
+  for(const theme of ['dark','light']) {
+   const s=await setup({theme,mutate:()=>{
+    let index=0;
+    for(const node of document.querySelectorAll('[class]'))node.className=node.className.replace(/_([A-Za-z]+)_[A-Za-z0-9]+_[0-9]+/g,(_,name)=>name+'-'+String(++index).padStart(6,'0'));
+    document.head.append(Object.assign(document.createElement('style'),{textContent:'#composer{background:var(--composer-layout-surface-background,var(--color-surface-elevated-secondary));backdrop-filter:var(--composer-layout-surface-backdrop-filter,none)}'}));
+   }});
+   check(theme+' modern independent class hashes accepted',s.layoutSupported);
+   check(theme+' modern frame transparent',await bg('outer'),'rgba(0, 0, 0, 0)');
+   check(theme+' modern footer transparent',await bg('footer'),'rgba(0, 0, 0, 0)');
+   check(theme+' modern composer glass',(await bg('composer')).includes('/ 0.6)'));
+   await page.evaluate(()=>document.getElementById('frame').className='_MainContentFrame_etoz9_2');
+   check('Mixed stylesheet generation rejected '+theme,(await state()).layoutSupported,false);
+  }
   const invalid=[
    ['frame-token',()=>document.querySelector('main').remove()],
    ['main-count',()=>document.querySelector('main').after(document.querySelector('main').cloneNode(true))],

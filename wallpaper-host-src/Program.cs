@@ -15,11 +15,12 @@ namespace CodexDragonWallpaper {
 internal sealed class Configuration {
     internal string Exe,Renderer,Media,AlternateMedia;internal bool Enabled;internal int AlternateDiagnostic;
     internal CodexDragon.Official.OfficialIdentitySnapshot Official;
+    internal CodexDragon.Official.OfficialExecutionAlias LaunchAlias;
     internal static bool AutomaticPolicy(Dictionary<string,object> value){
         return Json.Number(value,"version")==2&&Json.Text(value,"officialFamilyName")=="OpenAI.Codex_2p2nqsd0c76g0"&&
             Json.Text(value,"officialIdentityMode")=="registered-signed"&&!value.ContainsKey("packageFullName")&&!value.ContainsKey("executableSha256");
     }
-    internal void ReleaseOfficial(){if(Official!=null){Official.Dispose();Official=null;}}
+    internal void ReleaseOfficial(){if(LaunchAlias!=null){LaunchAlias.Dispose();LaunchAlias=null;}if(Official!=null){Official.Dispose();Official=null;}}
     internal void VerifyStarted(int pid,long created){
         // The Host alone selects the cold-start executable. Subsequent layers
         // attest the exact child generation, never reselect a newer package.
@@ -49,6 +50,7 @@ internal sealed class Configuration {
         try{
             result.Official=CodexDragon.Official.OfficialIdentityResolver.ResolveCurrent();
             result.Exe=result.Official.Executable;
+            result.LaunchAlias=CodexDragon.Official.OfficialExecutionAlias.Open(result.Official);
             // These markers admit only the supported Electron family. The
             // existing bounded CDP/DOM/media probes remain authoritative.
             string app=Path.GetDirectoryName(result.Exe);
@@ -491,9 +493,9 @@ internal static class Program {
             if(!isolated&&ExistingOfficial(out existingPid,out existingCreated)){config.ReleaseOfficial();PreparationDiagnostics.RecordEvent(44,startupClock.ElapsedMilliseconds,3,null);PreparationDiagnostics.RecordEvent(startupPhase,startupClock.ElapsedMilliseconds,3,null);state.Existing(existingPid,existingCreated);state.TerminalRead.WaitOne(10000);Thread.Sleep(150);return 0;}
             startupPhase=28;PreparationDiagnostics.RecordEvent(startupPhase,startupClock.ElapsedMilliseconds,0,null);owned=OwnedClient.Start(config.Exe,env,isolatedRoot==null?null:Path.Combine(isolatedRoot,"electron-profile"),state.Started,
                 ()=>{lock(state.Gate){return state.Disabled||state.MediaCode>=100?2:state.RevealEverRequested?1:0;}},
-                (reason,elapsed)=>PreparationDiagnostics.Record(15,elapsed,200+reason));
+                (reason,elapsed)=>PreparationDiagnostics.Record(15,elapsed,200+reason),config.LaunchAlias.Path);
             state.Started(owned.Pid,owned.Created); // Idempotent ownership commit before any other fallible work.
-            try{config.VerifyStarted(owned.Pid,owned.Created);PreparationDiagnostics.RecordEvent(44,startupClock.ElapsedMilliseconds,2,null);}finally{config.ReleaseOfficial();}
+            try{if(owned.PackageFullName!=config.Official.PackageFullName)throw new HostFailure(60);config.VerifyStarted(owned.Pid,owned.Created);PreparationDiagnostics.RecordEvent(44,startupClock.ElapsedMilliseconds,2,null);}finally{config.ReleaseOfficial();}
             startupPhase=29;PreparationDiagnostics.RecordEvent(startupPhase,startupClock.ElapsedMilliseconds,0,null);var transport=new CdpTransport(owned,isolated);
             startupPhase=30;var preparationClock=Stopwatch.StartNew();
             var worker=new Thread(()=>{try{new WallpaperSession(transport,state,config,isolated).Run();}catch(HostFailure e){PreparationDiagnostics.RecordFailure(15,preparationClock.ElapsedMilliseconds,e);state.MediaError(100+e.Code);}catch(Exception error){PreparationDiagnostics.RecordFailure(15,preparationClock.ElapsedMilliseconds,error);state.MediaError(199);}}){IsBackground=true,Name="Wallpaper prepare/control"};worker.Start();
