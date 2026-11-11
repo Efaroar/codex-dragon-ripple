@@ -22,7 +22,7 @@ internal sealed class HostState {
     internal bool LayoutSupported,ProbeOnly,Attached,Playing,WallpaperApplied,FirstFrameConfirmed,DocumentHidden,StageVisible,MemoryPressure;
     internal bool RefreshAvailable;internal long RefreshRequested,RefreshTaken,RefreshCompleted;int refreshResult;
     internal readonly string DocumentGeneration=Guid.NewGuid().ToString("N");
-    internal long MediaGeneration,ObservedAt,Sequence,RendererClockMs,RendererSampleReceived;internal string ActualPhase="preparing",Health="stale",DesiredMode="enabled",Reason="",PrepareOperationId="";
+    internal long MediaGeneration,ObservedAt,Sequence,RendererClockMs,RendererSampleReceived;internal string ActualPhase="preparing",Health="stale",DesiredMode="enabled",IntendedMode="enabled",Reason="",PrepareOperationId="";
     internal bool CommitAccepted,Prepared;internal string RequestedPrepare,RequestedCommit;
     internal long OperationRequested,OperationCompleted,IntentRevision,OperationStartedAt;internal int OperationTimeout;int operationResult;
     internal readonly RecoveryBudget Recovery=new RecoveryBudget();
@@ -66,6 +66,17 @@ internal sealed class HostState {
         else if(command=="reveal"){if(!Disabled){DesiredMode="enabled";RequestedReveal=true;RequestedPause=false;RevealEverRequested=true;}}
         else if(command!="status")throw new HostFailure(40);
     }Work.Set();}
+    // A command that arrived over the control pipe, i.e. from the launcher or
+    // the user's controls. Only these say what the user wants. Fault handling
+    // retires the wallpaper through Command("disable") as well: a forced client
+    // shutdown during an update breaks the pipe first, and that must not read
+    // as the user turning the wallpaper off.
+    internal void UserCommand(string command){lock(Gate){
+        if(command=="disable")IntendedMode="disabled";
+        else if(command=="pause")IntendedMode="user-paused";
+        else if(command=="reveal"&&!Disabled)IntendedMode="enabled";
+        Command(command);
+    }}
 }
 internal sealed class ControlPipe : IDisposable {
     readonly HostState state;readonly string fullName;readonly object pipeGate=new object();volatile bool stop;NamedPipeServerStream server;
@@ -99,7 +110,7 @@ internal sealed class ControlPipe : IDisposable {
                 string[] parts=command.Split(' ');bool operation=parts.Length==2&&(parts[0]=="prepare"||parts[0]=="commit")&&System.Text.RegularExpressions.Regex.IsMatch(parts[1],"^[a-f0-9]{32}$");
                 if(operation||command=="status"||command=="refresh"||command=="reveal"||command=="pause"||command=="disable"){
                     int remaining=Deadline.Remaining(1500,deadline.ElapsedMilliseconds);if(remaining<=0)throw new TimeoutException();
-                    string snapshot;if(operation)snapshot=state.OperationSnapshot(parts[0],parts[1],Math.Min(1000,remaining));else if(command=="refresh")snapshot=state.RefreshSnapshot(Math.Min(1000,remaining));else{state.Command(command);snapshot=state.Snapshot();}
+                    string snapshot;if(operation)snapshot=state.OperationSnapshot(parts[0],parts[1],Math.Min(1000,remaining));else if(command=="refresh")snapshot=state.RefreshSnapshot(Math.Min(1000,remaining));else{state.UserCommand(command);snapshot=state.Snapshot();}
                     byte[] reply=Encoding.UTF8.GetBytes(snapshot+"\n");Task write=Task.Factory.FromAsync(connection.BeginWrite,connection.EndWrite,reply,0,reply.Length,null);
                     remaining=Deadline.Remaining(1500,deadline.ElapsedMilliseconds);if(remaining<=0||!write.Wait(remaining)){write.ContinueWith(t=>{var ignored=t.Exception;},TaskContinuationOptions.OnlyOnFaulted);throw new TimeoutException();}
                     // Keep the response available until the one-shot client

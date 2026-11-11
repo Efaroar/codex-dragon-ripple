@@ -197,6 +197,13 @@ internal static class PreparationDiagnostics {
         return FormatEvent(48,elapsed,0,null).TrimEnd('\r','\n')+" followUp="+outcome.ToString(System.Globalization.CultureInfo.InvariantCulture)+Environment.NewLine;
     }
     internal static void RecordFollowUp(long elapsed,int outcome){try{Enqueue(FormatFollowUp(elapsed,outcome));}catch{}}
+    // Written as soon as the client's exit is seen, before any waiting, so a
+    // follow-up that does not happen always leaves its reason behind.
+    internal static string FormatFollowUpDecision(long elapsed,bool eligible,bool enabled,bool revealed,string intendedMode){
+        string mode=intendedMode=="enabled"||intendedMode=="user-paused"||intendedMode=="disabled"?intendedMode:"unknown";
+        return FormatEvent(48,elapsed,0,null).TrimEnd('\r','\n')+" followUpEligible="+(eligible?"1":"0")+" wallpaperEnabled="+(enabled?"1":"0")+" revealEverRequested="+(revealed?"1":"0")+" intendedMode="+mode+Environment.NewLine;
+    }
+    internal static void RecordFollowUpDecision(long elapsed,bool eligible,bool enabled,bool revealed,string intendedMode){try{Enqueue(FormatFollowUpDecision(elapsed,eligible,enabled,revealed,intendedMode));}catch{}}
     internal static string FormatInitialVisibility(int outcome,long elapsed,int reason,int hidden,int visible,bool markerOwned,bool complete=true){
         if(outcome<1||outcome>8||reason<0||reason>6||hidden<0||hidden>129||visible<0||visible>129)throw new ArgumentOutOfRangeException();
         return FormatEvent(49,elapsed,outcome,null).TrimEnd('\r','\n')+String.Format(System.Globalization.CultureInfo.InvariantCulture," releaseReason={0} eligibleHidden={1} visible={2} markerOwned={3} observationComplete={4}",reason,hidden,visible,markerOwned?1:0,complete?1:0)+Environment.NewLine;
@@ -431,8 +438,18 @@ internal sealed class PreparationSnapshotRecorder {
 // ask-only mode. It never starts, activates or closes the client itself.
 internal static class RestartFollowUp {
     internal const int ReturnWindowMilliseconds=30000,SettleMilliseconds=8000,PollMilliseconds=500;
-    internal static bool Eligible(bool isolated,bool processExited,bool enabled,bool revealed,string desiredMode){
-        return !isolated&&processExited&&enabled&&revealed&&desiredMode=="enabled";
+    // intendedMode is what the user last asked for over the control pipe. The
+    // host's own desired mode cannot be used: when an update shuts the client
+    // down, the lost connection makes the session disable itself a moment
+    // before the exit is seen.
+    internal static bool Eligible(bool isolated,bool processExited,bool enabled,bool revealed,string intendedMode){
+        return !isolated&&processExited&&enabled&&revealed&&intendedMode=="enabled";
+    }
+    // Takes the two facts from the host state itself, so a caller cannot pass
+    // the session's own desired mode by mistake.
+    internal static bool Decide(HostState state,bool isolated,bool processExited,bool enabled,out bool revealed,out string intendedMode){
+        lock(state.Gate){revealed=state.RevealEverRequested;intendedMode=state.IntendedMode;}
+        return Eligible(isolated,processExited,enabled,revealed,intendedMode);
     }
     // 0 = the client did not return, 1 = ask-only entry started, 2 = the entry
     // could not be started, 3 = another host already owns the returned client.
@@ -563,10 +580,13 @@ internal static class Program {
             PreparationDiagnostics.RecordEvent(startupPhase,startupClock.ElapsedMilliseconds,59,error);
             if(owned!=null){state.MediaError(199);owned.Wait();}else{state.NoStart(59);state.TerminalRead.WaitOne(10000);Thread.Sleep(150);}return 59;
         }finally{
-            if(owned!=null&&owned.ProcessExitState==1){uint exitCode;bool known=owned.TryGetExitCode(out exitCode);PreparationDiagnostics.RecordProcessExit(startupClock.ElapsedMilliseconds,known,exitCode);}
+            // Read once, outside the state lock: the client object has a lock of its own.
+            bool exited=false;try{exited=owned!=null&&owned.ProcessExitState==1;}catch{}
+            if(exited){uint exitCode;bool known=owned.TryGetExitCode(out exitCode);PreparationDiagnostics.RecordProcessExit(startupClock.ElapsedMilliseconds,known,exitCode);}
             PreparationDiagnostics.RecordEvent(32,startupClock.ElapsedMilliseconds,0,null);
-            bool followUp=false;
-            try{lock(state.Gate){followUp=RestartFollowUp.Eligible(isolated,owned!=null&&owned.ProcessExitState==1,config!=null&&config.Enabled,state.RevealEverRequested,state.DesiredMode);}}catch{}
+            bool followUp=false,wallpaperEnabled=config!=null&&config.Enabled,revealed=false;string intended=null;
+            try{followUp=RestartFollowUp.Decide(state,isolated,exited,wallpaperEnabled,out revealed,out intended);}catch{}
+            if(exited&&!isolated)PreparationDiagnostics.RecordFollowUpDecision(startupClock.ElapsedMilliseconds,followUp,wallpaperEnabled,revealed,intended);
             if(config!=null)config.ReleaseOfficial();
             // At this point a successfully spawned official process has exited.
             if(owned!=null)owned.Dispose();if(control!=null)control.Dispose();if(published)RemoveDiscovery(session,state);if(locked&&launch!=null)try{launch.ReleaseMutex();}catch{}if(launch!=null)launch.Dispose();

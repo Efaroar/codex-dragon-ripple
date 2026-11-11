@@ -85,6 +85,37 @@ public static class HostLifecycleEvidenceTests {
             for(int outcome=0;outcome<=3;outcome++){string line=PreparationDiagnostics.FormatFollowUp(40,outcome);Check(line.Contains("phase=48 ")&&line.Contains(" code=0 ")&&line.TrimEnd().EndsWith("followUp="+outcome)&&line.Length<512,"follow-up evidence incorrect");}
             Reject(()=>PreparationDiagnostics.FormatFollowUp(0,4));Reject(()=>PreparationDiagnostics.FormatFollowUp(0,-1));
         }
+        {
+            // A Store update shuts the client down by force. The pipe breaks
+            // first and the session retires the wallpaper with its own
+            // Command("disable") a moment before the exit is seen. Only a
+            // command from the control pipe counts as the user's decision.
+            var updated=new HostState();updated.UserCommand("reveal");
+            updated.Stale("transport-fault");updated.Command("disable");updated.MediaError(172);
+            Check(updated.DesiredMode=="disabled"&&updated.Disabled&&updated.IntendedMode=="enabled"&&updated.RevealEverRequested,"a lost connection changed what the user asked for");
+            bool shown;string wanted;
+            Check(RestartFollowUp.Decide(updated,false,true,true,out shown,out wanted)&&shown&&wanted=="enabled","a wallpaper retired by a lost connection is still followed up");
+            Check(!RestartFollowUp.Decide(updated,true,true,true,out shown,out wanted)&&!RestartFollowUp.Decide(updated,false,false,true,out shown,out wanted)&&!RestartFollowUp.Decide(updated,false,true,false,out shown,out wanted),"isolated, still-running or wallpaper-off hosts never follow up");
+            var committed=new HostState();lock(committed.Gate){committed.RevealEverRequested=true;}committed.Command("disable");committed.MediaError(172);
+            Check(RestartFollowUp.Decide(committed,false,true,true,out shown,out wanted),"a wallpaper revealed by commit and then retired is still followed up");
+            var never=new HostState();never.Command("disable");never.MediaError(172);
+            Check(!RestartFollowUp.Decide(never,false,true,true,out shown,out wanted)&&!shown&&wanted=="enabled","a wallpaper that was never shown was followed up");
+            var off=new HostState();off.UserCommand("reveal");off.UserCommand("disable");
+            Check(off.DesiredMode=="disabled"&&off.IntendedMode=="disabled"&&!RestartFollowUp.Decide(off,false,true,true,out shown,out wanted)&&wanted=="disabled","a wallpaper the user turned off was followed up");
+            var paused=new HostState();paused.UserCommand("reveal");paused.UserCommand("pause");
+            Check(paused.DesiredMode=="user-paused"&&paused.IntendedMode=="user-paused"&&!RestartFollowUp.Decide(paused,false,true,true,out shown,out wanted),"a wallpaper the user paused was followed up");
+            paused.UserCommand("reveal");Check(paused.DesiredMode=="enabled"&&paused.IntendedMode=="enabled"&&RestartFollowUp.Decide(paused,false,true,true,out shown,out wanted),"a resumed wallpaper is followed up again");
+            paused.UserCommand("pause");paused.Command("disable");paused.UserCommand("reveal");
+            Check(paused.IntendedMode=="user-paused"&&paused.DesiredMode=="disabled","a reveal the retired host ignores must not change what the user asked for");
+            paused.UserCommand("status");Check(paused.IntendedMode=="user-paused","status changed what the user asked for");
+            bool refused=false;try{paused.UserCommand("unknown");}catch(HostFailure){refused=true;}
+            Check(refused&&paused.IntendedMode=="user-paused","a rejected command changed what the user asked for");
+            foreach(var item in new[]{updated,committed,never,off,paused}){item.Work.Dispose();item.TerminalRead.Dispose();}
+            string yes=PreparationDiagnostics.FormatFollowUpDecision(40,true,true,true,"enabled"),no=PreparationDiagnostics.FormatFollowUpDecision(40,false,true,true,"disabled"),odd=PreparationDiagnostics.FormatFollowUpDecision(40,false,false,false,"secret text");
+            Check(yes.Contains("phase=48 ")&&yes.TrimEnd().EndsWith("followUpEligible=1 wallpaperEnabled=1 revealEverRequested=1 intendedMode=enabled")&&yes.Length<512,"follow-up decision evidence incorrect");
+            Check(no.TrimEnd().EndsWith("followUpEligible=0 wallpaperEnabled=1 revealEverRequested=1 intendedMode=disabled"),"declined follow-up decision evidence incorrect");
+            Check(odd.TrimEnd().EndsWith("followUpEligible=0 wallpaperEnabled=0 revealEverRequested=0 intendedMode=unknown")&&!odd.Contains("secret"),"follow-up decision evidence is not a fixed vocabulary");
+        }
         PreparationDiagnostics.RecordProcessExit(100,true,0);var clock=Stopwatch.StartNew();PreparationDiagnostics.FlushOnExit();Check(clock.ElapsedMilliseconds<1000,"termination flush unbounded");
         var log=File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"output","wallpaper-readiness.log"));
         foreach(string kind in new[]{"target-detached","target-crashed","inspector-detached","transport-fault"})Check(log.Split(new[]{"lossKind="+kind},StringSplitOptions.None).Length-1==1,"loss missing or duplicate "+kind);
