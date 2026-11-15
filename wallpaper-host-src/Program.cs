@@ -297,13 +297,23 @@ internal static class PreparationDiagnostics {
         try{Enqueue(FormatRuntimeObservation(status,generation,elapsed));Enqueue(FormatPlaybackQuality(status,elapsed));Enqueue(FormatLayoutAudit(12,elapsed,status));}catch{}
     }
     internal static string FormatRuntimeRequest(int kind,long elapsed,long requestElapsed,int budget,HostFailure error){
-        if(kind<1||kind>4||elapsed<0||elapsed>31536000000L||requestElapsed<0||requestElapsed>31536000000L||budget<1||budget>750||error==null||error.TimeoutStage<0||error.TimeoutStage>3)throw new ArgumentOutOfRangeException();
+        if(kind<1||kind>4||elapsed<0||elapsed>31536000000L||requestElapsed<0||requestElapsed>31536000000L||budget<1||budget>5000||error==null||error.TimeoutStage<0||error.TimeoutStage>3)throw new ArgumentOutOfRangeException();
         var c=System.Globalization.CultureInfo.InvariantCulture;
         return FormatEvent(41,elapsed,100+error.Code,error).TrimEnd('\r','\n')+" operationKind="+kind.ToString(c)+
             " requestElapsedMs="+requestElapsed.ToString(c)+" requestBudgetMs="+budget.ToString(c)+" timeoutStage="+error.TimeoutStage.ToString(c)+Environment.NewLine;
     }
     internal static void RecordRuntimeRequest(int kind,long elapsed,long requestElapsed,int budget,HostFailure error){
         try{Enqueue(FormatRuntimeRequest(kind,elapsed,requestElapsed,budget,error));}catch{}
+    }
+    // The page answered a runtime observation again after earlier replies
+    // were late: how long the read took in all, and how many attempts failed.
+    internal static string FormatBusyWait(int kind,long elapsed,long waited,int attempts){
+        if((kind!=1&&kind!=4)||elapsed<0||elapsed>31536000000L||waited<0||waited>31536000000L||attempts<1||attempts>100000)throw new ArgumentOutOfRangeException();
+        var c=System.Globalization.CultureInfo.InvariantCulture;
+        return FormatEvent(50,elapsed,0,null).TrimEnd('\r','\n')+" operationKind="+kind.ToString(c)+" busyWaitMs="+waited.ToString(c)+" busyAttempts="+attempts.ToString(c)+Environment.NewLine;
+    }
+    internal static void RecordBusyWait(int kind,long elapsed,long waited,int attempts){
+        try{Enqueue(FormatBusyWait(kind,elapsed,waited,attempts));}catch{}
     }
     internal static void RecordMemoryPressure(string pressureState,long elapsed,long availableCommitBytes,long totalCommitBytes){
         try{

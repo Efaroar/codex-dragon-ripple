@@ -317,8 +317,15 @@ function Convert-FixLogEvent([string]$Line,[string]$Relative) {
                 # values as unknown; never export command text or identifiers.
                 $fields.operationKind=Get-FixEventNumber $body 'operationKind' 4 1
                 $fields.requestElapsedMs=Get-FixEventNumber $body 'requestElapsedMs' 31536000000 0
-                $fields.requestBudgetMs=Get-FixEventNumber $body 'requestBudgetMs' 750 1
+                $fields.requestBudgetMs=Get-FixEventNumber $body 'requestBudgetMs' 5000 1
                 $fields.timeoutStage=Get-FixEventNumber $body 'timeoutStage' 3 0
+            }
+            if($fields.phase -eq 50 -and $normalHeader -and $fields.code -eq 0){
+                # The page answered a runtime observation again after late
+                # replies: which observation, the whole wait, failed attempts.
+                $fields.operationKind=Get-FixEventNumber $body 'operationKind' 4 1
+                $fields.busyWaitMs=Get-FixEventNumber $body 'busyWaitMs' 31536000000 0
+                $fields.busyAttempts=Get-FixEventNumber $body 'busyAttempts' 100000 1
             }
             if($fields.phase -eq 43 -and $normalHeader -and $fields.code -eq 0){
                 # Request/pressure evidence is not proof of resumed playback.

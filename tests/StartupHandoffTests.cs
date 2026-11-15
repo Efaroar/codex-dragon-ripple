@@ -177,6 +177,54 @@ public static class StartupHandoffTests {
   Check(f.Peer.Count("operation")== (expired?0:1),"rejected operation replayed");
   Results.Add(Json.Obj("case",name,"passed",true,"counts",f.Peer.Counts));
  }}
+ // After the wallpaper was committed, `silent` consecutive requests of one
+ // kind (runtime-status or renew) get no reply at all, as from a busy page.
+ // Three quick attempts are followed by slow ones (shortened here); `limit`
+ // is the number of slow attempts allowed. `during` acts on the first slow
+ // attempt: disable, target-lost, or (on the very first request) write-stall.
+ static void BusyPage(string root,string name,string silentKind,int silent,int limit,string during,int code,int stage=0){using(var f=new Fixture(root)){
+  Set(f.Session,"busyRequestBudget",150);Set(f.Session,"busyDelay",40);Set(f.Session,"busyAttemptLimit",limit);
+  int first=silentKind=="renew"?2:3,repliesAfterReturn=0,renewAtReturn=-1,renewAfter=-1;bool returned=false,stopped=false,shownAtFirst=false;
+  string healthDuring=null,reasonDuring=null,healthAfter=null;
+  f.Peer.Intercept=r=>{
+   if(r.Kind=="runtime-status"&&r.Number==1)f.Enqueue("commit");
+   // The committed cycle has completed: wake the controller as a page notification would.
+   if(r.Kind=="runtime-status"&&r.Number==2)f.Peer.Later(0,()=>{WaitFor(()=>f.State.OperationCompleted>=1);f.State.Work.Set();});
+   if(r.Kind==silentKind&&r.Number>=first&&r.Number<first+silent){
+    if(r.Number==first){shownAtFirst=f.State.RevealEverRequested;if(during=="write-stall")r.Stall=true;}
+    if(r.Number==first+3){
+     lock(f.State.Gate){healthDuring=f.State.Health;reasonDuring=f.State.Reason;}
+     if(during=="disable")f.Peer.Later(20,()=>f.State.Command("disable"));
+     if(during=="target-lost")f.Peer.Later(20,()=>Set(f.Session,"targetLost",true));
+    }
+    return true;
+   }
+   if(r.Kind==silentKind&&r.Number==first+silent){returned=true;renewAtReturn=f.Peer.Count("renew");}
+   if(returned&&r.Kind=="runtime-status"){
+    // One status has been delivered since the page answered again: the
+    // host state seen here is that fresh observation.
+    if(repliesAfterReturn>=1&&!stopped){stopped=true;lock(f.State.Gate){healthAfter=f.State.Health;}renewAfter=f.Peer.Count("renew");f.Peer.Later(0,()=>f.State.Command("disable"));}
+    repliesAfterReturn++;
+   }
+   return false;
+  };
+  var watch=Stopwatch.StartNew();f.Run();var error=f.RunError as HostFailure;int asked=f.Peer.Count(silentKind)-(first-1);
+  Check(shownAtFirst&&f.State.RevealEverRequested,"wallpaper was not shown before the page went silent: "+name);
+  Check(code==0?f.RunError==null:error!=null&&error.Code==code&&(stage==0||error.TimeoutStage==stage),"wrong busy-page result "+name+": "+f.RunError);
+  Check(f.Peer.Count("operation")==1&&f.Peer.Count("install")==1&&f.Peer.Count("media-attach")==1,"busy page replayed a mutation: "+name);
+  if(during=="write-stall")Check(asked==1,"a write fault was waited for: "+name);
+  else if(during!=null)Check(asked==4&&healthDuring=="stale"&&reasonDuring=="response-timeout","wait did not end on "+during+": asked="+asked);
+  else if(code!=0)Check(asked==3+limit&&healthDuring=="stale"&&reasonDuring=="response-timeout","busy-page allowance was not exact: asked="+asked);
+  else{
+   Check(returned&&stopped&&asked>=silent+1,"page never answered again: asked="+asked);
+   Check(healthDuring=="stale"&&reasonDuring=="response-timeout","proof survived a silent page: "+healthDuring+"/"+reasonDuring);
+   Check(healthAfter=="fresh","state did not become fresh after the page answered: "+healthAfter);
+   Check(renewAfter==renewAtReturn+1,"lease was not renewed right after a long wait: "+renewAtReturn+"->"+renewAfter);
+   Check(f.Transport.LateResponses==0,"unexpected late responses");
+  }
+  Check(watch.ElapsedMilliseconds<5600,"busy-page case took too long: "+name);
+  Results.Add(Json.Obj("case",name,"passed",true,"elapsedMs",watch.ElapsedMilliseconds,"asked",asked,"code",error==null?0:error.Code,"timeoutStage",error==null?0:error.TimeoutStage,"counts",f.Peer.Counts));
+ }}
  public static int Main(string[] args){try{string root=args[0];Directory.CreateDirectory(root);bool fix=args.Length>1&&args[1]=="fixed";
  Exercise(root,"normal-commit",false,fix);Exercise(root,"slow-redundant-renewal-before-commit",true,fix);
  Exercise(root,"normal-prepare",false,fix,"prepare");Exercise(root,"slow-redundant-renewal-before-prepare",true,fix,"prepare");
@@ -214,6 +262,25 @@ public static class StartupHandoffTests {
    Check(line.Length<1024&&line.Contains("phase=41")&&line.Contains("operationKind="+kind)&&line.Contains("timeoutStage=3")&&!line.Contains("fixture_"),"runtime failure diagnostic unsafe");
   }
   Results.Add(Json.Obj("case","runtime-request-failure-diagnostics","passed",true,"variants",4));
+  // 3 quick + 2 slow status reads unanswered, then the page answers again.
+  BusyPage(root,"shown-wallpaper-waits-for-busy-page-status","runtime-status",5,20,null,0);
+  BusyPage(root,"shown-wallpaper-waits-for-busy-page-renewal","renew",5,20,null,0);
+  // The allowance is exact: 3 quick + `limit` slow attempts, then the old failure.
+  BusyPage(root,"busy-page-wait-is-bounded","runtime-status",99,2,null,37,3);
+  BusyPage(root,"busy-page-wait-ends-on-disable","runtime-status",99,20,"disable",0);
+  // The loss arrives while a request is in flight: that request's own timeout is what is reported.
+  BusyPage(root,"busy-page-wait-ends-on-target-loss","renew",99,20,"target-lost",37,3);
+  BusyPage(root,"write-fault-after-reveal-is-not-waited-for","runtime-status",99,20,"write-stall",37,2);
+  Check(PreparationDiagnostics.FormatRuntimeRequest(4,20,2003,2000,new HostFailure(37,3)).Contains(" requestElapsedMs=2003 requestBudgetMs=2000 timeoutStage=3"),"slower attempt budget not recorded");
+  foreach(int kind in new[]{1,4}){
+   string line=PreparationDiagnostics.FormatBusyWait(kind,20,6120,4);
+   Check(line.Length<1024&&line.Contains("phase=50 ")&&line.Contains(" code=0 ")&&line.EndsWith(" operationKind="+kind+" busyWaitMs=6120 busyAttempts=4"+Environment.NewLine)&&!line.Contains("fixture_"),"busy wait diagnostic unsafe");
+  }
+  foreach(var malformed in new Action[]{()=>PreparationDiagnostics.FormatRuntimeRequest(4,20,5001,5001,new HostFailure(37,3)),()=>PreparationDiagnostics.FormatBusyWait(2,20,1,1),()=>PreparationDiagnostics.FormatBusyWait(4,20,1,0),()=>PreparationDiagnostics.FormatBusyWait(4,20,-1,1)}){
+   bool refused=false;try{malformed();}catch(ArgumentOutOfRangeException){refused=true;}
+   Check(refused,"malformed busy-page diagnostic accepted");
+  }
+  Results.Add(Json.Obj("case","busy-page-diagnostics","passed",true,"variants",7));
   var method=typeof(WallpaperSession).GetMethod("LeasedOperation",BindingFlags.NonPublic|BindingFlags.Static);
   Check(method!=null,"missing leased operation helper");
   string expression=(string)method.Invoke(null,new object[]{"commit","0123456789abcdef0123456789abcdef","abcdef0123456789abcdef0123456789",1750L});

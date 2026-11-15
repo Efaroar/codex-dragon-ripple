@@ -107,7 +107,7 @@ $r=Convert-FixLogEvent ($stamp+'phase=41 elapsedMs=27000 code=172 operationKind=
 Check ($r.operationKind -eq 4 -and $r.requestElapsedMs -eq 0 -and $r.requestBudgetMs -eq 1 -and $r.timeoutStage -eq 0) 'non-timeout runtime failure preserves zero stage and minimum budget'
 foreach($line in @(
     ($requestFailure+' operationKind=PRIVATE requestElapsedMs=PRIVATE requestBudgetMs=PRIVATE timeoutStage=PRIVATE'),
-    ($stamp+'phase=41 elapsedMs=27000 code=137 operationKind=5 requestElapsedMs=31536000001 requestBudgetMs=751 timeoutStage=4'),
+    ($stamp+'phase=41 elapsedMs=27000 code=137 operationKind=5 requestElapsedMs=31536000001 requestBudgetMs=5001 timeoutStage=4'),
     ($stamp+'phase=41 elapsedMs=27000 code=137 operationKind=0 requestElapsedMs=-2 requestBudgetMs=0 timeoutStage=-2'),
     ($stamp+'phase=41 elapsedMs=27000 code=137'))){
     $r=Convert-FixLogEvent $line 'output/wallpaper-readiness.log'
@@ -115,7 +115,23 @@ foreach($line in @(
 }
 $r=Convert-FixLogEvent ($stamp+'phase=12 elapsedMs=27000 code=137 operationKind=2 requestElapsedMs=750') 'output/wallpaper-readiness.log'
 Check ($null -eq $r.PSObject.Properties['operationKind'] -and $null -eq $r.PSObject.Properties['requestElapsedMs']) 'new detail fields accepted only for exact phase41'
+$r=Convert-FixLogEvent ($stamp+'phase=41 elapsedMs=27000 code=137 operationKind=4 requestElapsedMs=2003 requestBudgetMs=2000 timeoutStage=3') 'output/wallpaper-readiness.log'
+Check ($r.operationKind -eq 4 -and $r.requestElapsedMs -eq 2003 -and $r.requestBudgetMs -eq 2000 -and $r.timeoutStage -eq 3) 'slower attempt while waiting for a busy page keeps its budget'
 $script:passed++;Write-Output 'PASS phase41 bounded failure-only request evidence and unknown fields'
+
+$r=Convert-FixLogEvent ($stamp+'phase=50 elapsedMs=27000 code=0 pid=1234 trace='+('f'*32)+' exceptionType=None hresult=0 operationKind=4 busyWaitMs=6120 busyAttempts=4') 'output/wallpaper-readiness.log'
+Check ($r.phase -eq 50 -and $r.operationKind -eq 4 -and $r.busyWaitMs -eq 6120 -and $r.busyAttempts -eq 4) 'busy wait that ended keeps its observation, duration and attempts'
+foreach($line in @(
+    ($stamp+'phase=50 elapsedMs=27000 code=0 operationKind=PRIVATE busyWaitMs=PRIVATE busyAttempts=PRIVATE'),
+    ($stamp+'phase=50 elapsedMs=27000 code=0 operationKind=5 busyWaitMs=31536000001 busyAttempts=100001'),
+    ($stamp+'phase=50 elapsedMs=27000 code=0 operationKind=0 busyWaitMs=-1 busyAttempts=0'),
+    ($stamp+'phase=50 elapsedMs=27000 code=0'))){
+    $r=Convert-FixLogEvent $line 'output/wallpaper-readiness.log'
+    foreach($key in @('operationKind','busyWaitMs','busyAttempts')){Check ($r.$key -eq -1) ('busy wait missing/malformed stays unknown '+$key)}
+}
+$r=Convert-FixLogEvent ($stamp+'phase=12 elapsedMs=27000 code=0 busyWaitMs=6120 busyAttempts=4') 'output/wallpaper-readiness.log'
+Check ($null -eq $r.PSObject.Properties['busyWaitMs'] -and $null -eq $r.PSObject.Properties['busyAttempts']) 'busy wait fields accepted only for exact phase50'
+$script:passed++;Write-Output 'PASS phase50 busy wait evidence and unknown fields'
 
 foreach($pressureState in @('suspended','resume-requested')){
     $line=$stamp+'phase=43 elapsedMs=28000 code=0 pressureState='+$pressureState+' availableCommitBytes=536870911 totalCommitBytes=34359738368'

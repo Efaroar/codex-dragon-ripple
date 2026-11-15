@@ -158,40 +158,64 @@ internal sealed class WallpaperSession {
     // Only the two idempotent runtime observations use retries. Preparation,
     // reveal/commit, injection, cleanup and decoder recovery retain their limits.
     void ClearTimedOutProof(){lock(state.Gate){state.Health="stale";state.Reason="response-timeout";state.Ready=state.Prepared=state.Revealed=state.CommitAccepted=false;state.ClearDiagnostics();state.ObservedAt=state.RendererSampleReceived=0;state.Sequence++;Monitor.PulseAll(state.Gate);}}
+    // Once the wallpaper has been shown, a reply that is merely late (the
+    // request was written; transport and target are intact) means the page
+    // is busy. Three quick attempts are followed by slower ones instead of
+    // retiring the wallpaper for the rest of the client's life: the page
+    // itself allows its controller 45 s of silence, and nothing short of a
+    // client restart brings a retired wallpaper back. The allowance is
+    // counted in attempts, not wall time, so a suspended system does not
+    // spend it. Before the first reveal the original 3 attempts / 2.6 s hold.
+    // Disable, a changed intent, target loss and transport loss still end
+    // the wait between attempts exactly as before.
+    int busyRequestBudget=2000,busyDelay=1000,busyAttemptLimit=200;
     Dictionary<string,object> RuntimeRead(string expression,long intent){
         string trustedSession=session;var total=Stopwatch.StartNew();
-        for(int attempt=0;attempt<3;attempt++){
+        int kind=expression.IndexOf(".renewLease(",StringComparison.Ordinal)>=0?1:4;
+        bool shown;lock(state.Gate){shown=state.RevealEverRequested;}
+        for(int attempt=0;;attempt++){
             if(transportLost||targetLost||cdp.Faulted||session!=trustedSession)throw new HostFailure(72);
             lock(state.Gate){if(state.Disabled||state.IntentRevision!=intent)return null;}
-            int left=Deadline.Remaining(2600,total.ElapsedMilliseconds);if(left<=0)throw new HostFailure(37);
-            int requestBudget=Math.Min(750,left);var requestClock=Stopwatch.StartNew();
+            int requestBudget;
+            if(!shown){int left=Deadline.Remaining(2600,total.ElapsedMilliseconds);if(left<=0)throw new HostFailure(37);requestBudget=Math.Min(750,left);}
+            else requestBudget=attempt<3?750:busyRequestBudget;
+            var requestClock=Stopwatch.StartNew();
             try{
                 var result=Eval(expression,false,requestBudget);
                 if(transportLost||targetLost||cdp.Faulted||session!=trustedSession)throw new HostFailure(72);
                 lock(state.Gate){if(state.Disabled||state.IntentRevision!=intent)return null;}
+                if(attempt>0){
+                    PreparationDiagnostics.RecordBusyWait(kind,preparationClock.ElapsedMilliseconds,total.ElapsedMilliseconds,attempt);
+                    // After a long silence the page's lease may be close to its
+                    // end: run the next controller cycle (it renews first) now.
+                    if(attempt>=3)state.Work.Set();
+                }
                 return result;
             }
             catch(HostFailure error){
-                PreparationDiagnostics.RecordRuntimeRequest(expression.IndexOf(".renewLease(",StringComparison.Ordinal)>=0?1:4,preparationClock.ElapsedMilliseconds,requestClock.ElapsedMilliseconds,requestBudget,error);
+                // Every failure of the first three attempts and every other
+                // failure is recorded; a long wait leaves one line in ten.
+                if(error.Code!=37||attempt<3||attempt%10==0)PreparationDiagnostics.RecordRuntimeRequest(kind,preparationClock.ElapsedMilliseconds,requestClock.ElapsedMilliseconds,requestBudget,error);
                 if(error.Code!=37)throw;
                 // A reply timeout is different from a terminal write/transport
                 // failure. No previous playback proof survives either one.
                 ClearTimedOutProof();
                 if(transportLost||targetLost||cdp.Faulted||session!=trustedSession)throw;
                 lock(state.Gate){if(state.Disabled||state.IntentRevision!=intent)return null;}
-                if(attempt==2)throw;
-                var wait=Stopwatch.StartNew();int delay=attempt==0?100:250;
+                bool busy=shown&&error.TimeoutStage==3;
+                if(attempt>=2&&(!busy||attempt-2>=busyAttemptLimit))throw;
+                var wait=Stopwatch.StartNew();int delay=attempt==0?100:attempt==1?250:busyDelay;
                 while(wait.ElapsedMilliseconds<delay){
                     if(transportLost||targetLost||cdp.Faulted||session!=trustedSession)throw new HostFailure(72);
                     lock(state.Gate){if(state.Disabled||state.IntentRevision!=intent)return null;}
-                    int remaining=Math.Min(Deadline.Remaining(delay,wait.ElapsedMilliseconds),Deadline.Remaining(2600,total.ElapsedMilliseconds));
+                    int remaining=Deadline.Remaining(delay,wait.ElapsedMilliseconds);
+                    if(!shown)remaining=Math.Min(remaining,Deadline.Remaining(2600,total.ElapsedMilliseconds));
                     // Do not consume AutoReset work notifications: reveal and
                     // refresh can arrive without changing the intent revision.
-                    if(remaining<=0)throw new HostFailure(37);Thread.Sleep(Math.Min(25,remaining));
+                    if(remaining<=0){if(shown)break;throw new HostFailure(37);}Thread.Sleep(Math.Min(25,remaining));
                 }
             }
         }
-        throw new HostFailure(37);
     }
     bool Disabled {get{lock(state.Gate)return state.Disabled;}}
     long lastReadinessSnapshot=-1;int lastReadinessPhase;
