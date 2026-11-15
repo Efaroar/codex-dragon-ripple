@@ -338,6 +338,19 @@ namespace DragonLauncher
         {return !inFinale&&attempts<2&&(targetForeground||coverForeground)&&now-lastAttempt>=0.75;}
     }
 
+    // A verified client window that was minimized under the movie is intact.
+    // The wallpaper prepared for it is kept only while nothing has been decided
+    // for this launch yet (intent 0: neither revealed nor disabled), the host is
+    // alive, and its last status shows prepared media and no terminal state.
+    internal static class MinimizedTargetPolicy
+    {
+        internal static bool KeepWallpaper(bool verifiedMinimized,int revealIntent,bool hostAlive,BridgeStatus state)
+        {
+            return verifiedMinimized&&revealIntent==0&&hostAlive&&state!=null&&
+                state.ProtocolVersion==2&&state.Disposition==2&&state.Ready&&!state.Disabled&&state.MediaCode<6;
+        }
+    }
+
     internal sealed class StartupPreparation
     {
         internal sealed class Request

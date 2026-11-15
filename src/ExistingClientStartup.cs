@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 
 namespace DragonLauncher
 {
-    internal enum WarmHostState { Unchecked, Unavailable, Unverified, Managed, Disabled, Paused, Faulted, AnimationOnly }
+    internal enum WarmHostState { Unchecked, Unavailable, Unverified, Managed, Disabled, Paused, Faulted, AnimationOnly, Unsupported }
     internal enum WarmStartupDecision { Cold, Replay, Cancelled, Unavailable }
     internal sealed class WarmStartupResult<T> where T : class
     {
@@ -41,6 +41,11 @@ namespace DragonLauncher
         // "yes"; the manual Retry loop stays as the fallback.
         internal Func<bool> AskAssistedExit;
         internal Action<int> RequestExit;
+        // Optional, with RequestExit. A client whose own host has retired the
+        // wallpaper for this run (given up at startup, or faulted later) is
+        // offered the same single exit instead of a replay that cannot bring
+        // the wallpaper back. Declining keeps the client untouched.
+        internal Func<bool> AskRetiredExit;
         internal Func<long> Elapsed;
         internal Action<int> Delay;
         internal Action ClearUncommitted;
@@ -69,11 +74,20 @@ namespace DragonLauncher
                 case WarmHostState.Paused:return "paused";
                 case WarmHostState.Faulted:return "faulted";
                 case WarmHostState.AnimationOnly:return "animation-only";
+                case WarmHostState.Unsupported:return "unsupported";
                 default:return "unchecked";
             }
         }
         private static bool Managed(WarmHostState state)
-        {return state==WarmHostState.Managed||state==WarmHostState.Disabled||state==WarmHostState.Paused||state==WarmHostState.Faulted;}
+        {return state==WarmHostState.Managed||state==WarmHostState.Disabled||state==WarmHostState.Paused||state==WarmHostState.Faulted||state==WarmHostState.Unsupported;}
+        // The wallpaper has ended for this client run and only a client restart
+        // brings it back. Host inspection is reached only while the
+        // configuration asks for a wallpaper: the control panel's "off" also
+        // clears that setting, so a deliberate wallpaper-off never lands here.
+        // A paused wallpaper resumes on request, and an unsupported layout would
+        // meet the same layout again, so neither is retired in this sense.
+        private static bool Retired(WarmHostState state)
+        {return state==WarmHostState.Disabled||state==WarmHostState.Faulted;}
         private static void Record<T>(WarmStartupHooks<T> hooks,Action<string> log,long started,int activations,WarmHostState host,string decision,string reason) where T : class
         {
             try{if(log!=null)log("warm-start decision="+decision+" reason="+reason+" elapsedMs="+
@@ -101,7 +115,7 @@ namespace DragonLauncher
         internal static WarmStartupResult<T> Decide<T>(bool wallpaper,WarmStartupHooks<T> hooks,Action<string> log=null) where T : class
         {
             long started=hooks.Elapsed(),deadline=started+AutomaticTimeoutMilliseconds;
-            int activations=0;WarmHostState host=WarmHostState.Unchecked;T target;
+            int activations=0;WarmHostState host=WarmHostState.Unchecked;T target;bool retired=false;
             try{
                 target=Observe(hooks,deadline,scope=>hooks.Find(scope));
                 if(target==null){
@@ -130,11 +144,15 @@ namespace DragonLauncher
                 host=Observe(hooks,deadline,scope=>hooks.InspectHost(target));
                 if(!Observe(hooks,deadline,scope=>hooks.IsCurrent(target)))
                     return Result(hooks,log,started,activations,host,WarmStartupDecision.Unavailable,"target-ended");
-                if(Managed(host))return Result(hooks,log,started,activations,host,WarmStartupDecision.Replay,
-                    activations==0?"existing-window":"window-recovered",target);
+                if(Managed(host)){
+                    retired=Retired(host)&&hooks.AskRetiredExit!=null&&hooks.RequestExit!=null;
+                    if(!retired)return Result(hooks,log,started,activations,host,WarmStartupDecision.Replay,
+                        activations==0?"existing-window":"window-recovered",target);
+                }
             }catch(Exception error){return Result(hooks,log,started,activations,host,WarmStartupDecision.Unavailable,
                 error.GetBaseException() is TimeoutException?"observation-timeout":"identity-unavailable");}
-            return NeedsExit(hooks,log,started,activations,host);
+            return retired?NeedsExit(hooks,log,started,activations,host,"host-retired",hooks.AskRetiredExit):
+                NeedsExit(hooks,log,started,activations,host);
         }
 
         // The official client restarts on its own after an update, without the
@@ -169,12 +187,14 @@ namespace DragonLauncher
             return NeedsExit(hooks,log,started,0,host);
         }
 
-        private static WarmStartupResult<T> NeedsExit<T>(WarmStartupHooks<T> hooks,Action<string> log,long started,int activations,WarmHostState host) where T : class
+        private static WarmStartupResult<T> NeedsExit<T>(WarmStartupHooks<T> hooks,Action<string> log,long started,int activations,WarmHostState host,
+            string reason="host-unavailable",Func<bool> ask=null) where T : class
         {
-            Record(hooks,log,started,activations,host,"needs-exit","host-unavailable");
+            Record(hooks,log,started,activations,host,"needs-exit",reason);
             bool stillRunning=false;
-            if(hooks.AskAssistedExit!=null&&hooks.RequestExit!=null){
-                if(!hooks.AskAssistedExit())
+            if(ask==null)ask=hooks.AskAssistedExit;
+            if(ask!=null&&hooks.RequestExit!=null){
+                if(!ask())
                     return Result(hooks,log,started,activations,host,WarmStartupDecision.Cancelled,"user-cancelled");
                 // The user asked this launcher to exit the client: one ordinary,
                 // unforced request. Whatever the request reports, only a fresh
@@ -258,6 +278,10 @@ namespace DragonLauncher
             // User disable retires decoration with MediaCode=6. Preserve that
             // explicit intent instead of diagnosing it as a renderer failure.
             if(status.DesiredMode=="disabled")return WarmHostState.Disabled;
+            // Code 7: the client's current layout cannot carry the wallpaper.
+            // A restart meets the same layout, so it is kept apart from faults
+            // that a restart clears.
+            if(status.MediaCode==7)return WarmHostState.Unsupported;
             if(status.MediaCode>=6)return WarmHostState.Faulted;
             if(status.Disabled)return WarmHostState.Disabled;
             if(status.DesiredMode=="user-paused"||status.MediaCode==5)return WarmHostState.Paused;
@@ -275,9 +299,10 @@ namespace DragonLauncher
                 System.Windows.Forms.MessageBoxIcon.Information,System.Windows.Forms.MessageBoxDefaultButton.Button2)==System.Windows.Forms.DialogResult.Retry;
         }
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int MessageBoxW(IntPtr owner,string text,string caption,uint type);
-        private static bool AskAssistedExit(bool afterRestart)
+        private static bool AskAssistedExit(bool afterRestart,bool retired=false)
         {
             string text=(afterRestart?"Codex 刚才重新启动过（通常是刚更新完），这次启动没有接上动态壁纸。\n\n":
+                retired?"这次 Codex 运行期间，动态壁纸已经停用（启动时没有接上，或中途出了故障），要等 Codex 重新启动才能恢复；仅重播动画不会让壁纸回来。\n\n":
                 "当前 Codex 不是由本包建立的可验证壁纸会话（例如从官方图标打开，或更新后自己重新启动过）；仅重播动画不会启用动态壁纸。\n\n")+
                 "要现在退出 Codex，并带启动动画和壁纸重新启动吗？\n\n"+
                 "退出会中断 Codex 里正在本机运行的任务，请先确认可以中断。\n\n"+
@@ -299,7 +324,7 @@ namespace DragonLauncher
                 IsRunning=()=>CodexDragon.Official.OfficialIdentityResolver.IsOfficialRunning(),
                 Activate=budget=>{AppActivation.OpenBounded(settings,budget);},
                 InspectHost=target=>InspectHost(settings,root,target,log),AskRetry=AskRetry,
-                AskAssistedExit=()=>AskAssistedExit(afterRestart),RequestExit=AssistedExit.Request,
+                AskAssistedExit=()=>AskAssistedExit(afterRestart),AskRetiredExit=()=>AskAssistedExit(false,true),RequestExit=AssistedExit.Request,
                 Elapsed=()=>clock.ElapsedMilliseconds,Delay=Thread.Sleep,
                 ClearUncommitted=NativeHandoff.ClearUncommittedBridgeTarget,Read=BoundedRead
             };

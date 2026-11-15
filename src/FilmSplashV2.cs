@@ -451,10 +451,13 @@ namespace DragonLauncher
         // before the tear falls. Never turn the impact frame into a loading screen.
         private double preImpactGateStarted = -1, rateUpdatedAt = -1, playbackRate = 1;
         private bool preImpactReleased;
-        private bool livingFailed, userSkipped, resourceSkipped;
+        private bool livingFailed, userSkipped, resourceSkipped, minimizedRelease;
+        // Production always asks the native layer. The routing tests replace
+        // this probe because they never create a verified client window.
+        private Func<IntPtr,bool> minimizedProbe=NativeHandoff.IsVerifiedMinimized;
         private bool sessionEnding;
         private Application sessionApplication;
-        private bool AnimationSkipped {get{return userSkipped || resourceSkipped;}}
+        private bool AnimationSkipped {get{return userSkipped || resourceSkipped || minimizedRelease;}}
         private double lastFocusAttempt = -1;
         private int focusAttempts;
         private double lastPlacementWaitLog = -1;
@@ -652,7 +655,10 @@ namespace DragonLauncher
             }
             PollWallpaperReadiness();
             if(living.InIdle || living.InFinale)PreparePulse();
-            if(targetPreparationFailed){FailLiving("客户端窗口准备失败 已保留 Codex 请查看启动日志",true);return;}
+            if(targetPreparationFailed){
+                if(ReleaseForMinimizedTarget("placement"))return;
+                FailLiving("客户端窗口准备失败 已保留 Codex 请查看启动日志",true);return;
+            }
             if(activationError!=null || inputGuardFailed || pulsePreparationFailed){FailLiving("启动准备失败 已保留 Codex 请查看启动日志");return;}
             BridgeStatus state=wallpaperSession==null?null:wallpaperSession.LastStatus;
             // A brief host-only commit shortage may not trip our independent
@@ -695,7 +701,8 @@ namespace DragonLauncher
                         else targetPlacement.DisarmHandoff();
                     }
                 }
-                if(!living.InFinale && elapsed>=settings.StartupReadyTimeoutSeconds)FailLiving("等待客户端或壁纸准备超时 本次没有播放成功转场");
+                if(!living.InFinale && elapsed>=settings.StartupReadyTimeoutSeconds && !ReleaseForMinimizedTarget("timeout"))
+                    FailLiving("等待客户端或壁纸准备超时 本次没有播放成功转场");
             } else if(FilmPosition>=ImpactPosition){lastPosition=FilmPosition;BeginHandoff();}
         }
         private void LogPreparationGate(double elapsed,bool nativeStable,bool focusSettled,bool wallpaperPrepared,bool finaleReady,BridgeStatus state)
@@ -728,6 +735,29 @@ namespace DragonLauncher
             // the user trapped behind an infinite loading cover.
             Close();
             if(preview && !quietErrors)MessageBox.Show(message,"Codex 启动器",MessageBoxButton.OK,MessageBoxImage.Warning);
+        }
+        // The client window can be minimized while the movie covers it: the
+        // window has just been hidden and focused beneath the cover, and its
+        // taskbar button minimizes a foreground window. That is a user action
+        // on an intact window, not a failed wallpaper preparation. End the
+        // optional movie without its success finale, exactly as an explicit
+        // skip does, and keep the wallpaper: the Host retains a plain reveal
+        // and the renderer waits while the document is hidden. Placement
+        // cleanup on close preserves the minimized presentation.
+        private bool ReleaseForMinimizedTarget(string stage)
+        {
+            if(done || cleaned || preview || living==null || settings.ReplayTarget!=null || !settings.WallpaperEnabled)return false;
+            if(sessionEnding||Environment.HasShutdownStarted||Dispatcher.HasShutdownStarted)return false;
+            BridgeSession session=wallpaperSession;
+            if(!MinimizedTargetPolicy.KeepWallpaper(minimizedProbe(target),
+                Interlocked.CompareExchange(ref wallpaperRevealRequested,0,0),session!=null&&!session.HostExited,
+                session==null?null:session.LastStatus))return false;
+            minimizedRelease=true;HandoffSucceeded=false;
+            RevealWallpaper();
+            Log("animation-skip source=target-minimized wallpaperIntent=reveal activationRequested="+activationRequested);
+            Log("Client window minimized under the movie; stage="+stage+"; wallpaper kept with plain reveal; no success finale");
+            done=true;Close();
+            return true;
         }
         private bool FocusSettled()
         {
@@ -1065,7 +1095,10 @@ namespace DragonLauncher
             UpdateTarget();PollWallpaperReadiness();
             bool ready=living!=null ? targetPlacement!=null&&targetPlacement.HandoffReady() : TargetStable();
             bool mediaReady=WallpaperPrepared();
-            if(living!=null && (!ready || !mediaReady)){FailLiving("转场前客户端或壁纸状态发生变化 本次没有播放成功转场");return;}
+            if(living!=null && (!ready || !mediaReady)){
+                if(!ready && mediaReady && ReleaseForMinimizedTarget("handoff"))return;
+                FailLiving("转场前客户端或壁纸状态发生变化 本次没有播放成功转场");return;
+            }
             if(!preImpactReleased && ready && !targetFocusPrepared){
                 PrepareTargetFocus();
                 return;

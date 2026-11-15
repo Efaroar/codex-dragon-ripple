@@ -47,17 +47,29 @@ $bad=Convert-FixLogEvent ($line+' decision=PRIVATE reason=PRIVATE elapsedMs=PRIV
 Check ($bad.decision -ceq 'unknown' -and $bad.reason -ceq 'unknown' -and $bad.elapsedMs -eq -1 -and $bad.activationCount -eq -1 -and $bad.hostState -ceq 'unknown') 'duplicate fields cannot establish a route'
 $bad=Convert-FixLogEvent ((Stamp 1)+' warm-start decision=PRIVATE reason=PRIVATE elapsedMs=31536000001 activationCount=2 hostState=PRIVATE') 'output/handoff-latest.log'
 Check ($bad.decision -ceq 'unknown' -and $bad.reason -ceq 'unknown' -and $bad.elapsedMs -eq -1 -and $bad.activationCount -eq -1 -and $bad.hostState -ceq 'unknown') 'unknown and out-of-range fields stay unknown'
-foreach($reason in @('no-running','existing-window','window-recovered','no-window','activation-timeout','activation-failed','window-timeout','observation-timeout','identity-unavailable','target-ended','host-unavailable','manual-retry-running','manual-retry-cold','user-cancelled','animation-only')){Check ((Route 1 'unavailable' $reason 'unchecked').reason -ceq $reason) ('route reason enum '+$reason)}
-foreach($hostState in @('unchecked','unavailable','unverified','managed','disabled','paused','faulted','animation-only')){Check ((Route 1 'replay' 'existing-window' $hostState).hostState -ceq $hostState) ('host state enum '+$hostState)}
+foreach($reason in @('no-running','existing-window','window-recovered','no-window','activation-timeout','activation-failed','window-timeout','observation-timeout','identity-unavailable','target-ended','host-unavailable','host-retired','manual-retry-running','manual-retry-cold','user-cancelled','animation-only')){Check ((Route 1 'unavailable' $reason 'unchecked').reason -ceq $reason) ('route reason enum '+$reason)}
+foreach($hostState in @('unchecked','unavailable','unverified','managed','disabled','paused','faulted','animation-only','unsupported')){Check ((Route 1 'replay' 'existing-window' $hostState).hostState -ceq $hostState) ('host state enum '+$hostState)}
 
 foreach($case in @(@('cold','no-running','unchecked',0,'冷启动'),@('replay','existing-window','managed',0,'同目录'),@('activate','no-window','unchecked',1,'激活一次'),@('needs-exit','host-unavailable','unavailable',1,'没有通过验证的同目录壁纸会话'),@('cancelled','user-cancelled','unavailable',0,'取消'),@('unavailable','window-timeout','unchecked',1,'期限内未获得合格窗口'))){
     $text=Get-CodexDiagnosticAnalysis (Report @((Entry 0),(Route 1 $case[0] $case[1] $case[2] $case[3]))) $null
     Check ($text.Contains($case[4]) -and -not $text.Contains('当时确认了首帧')) ('current route meaning '+$case[0])
 }
-foreach($state in @('disabled','paused','faulted')){
+foreach($state in @('disabled','paused','faulted','unsupported')){
     $text=Get-CodexDiagnosticAnalysis (Report @((Entry 0),(Route 1 'replay' 'existing-window' $state),(Handoff 9))) $null
     Check ($text.Contains('保留') -and $text.Contains('仅完成动画及窗口交接') -and -not $text.Contains('当时确认了首帧')) ('existing host state retained without playback claim '+$state)
 }
+# A host that retired its wallpaper for this client run: the offer is its own
+# route, and what follows it reads like any other assisted exit.
+foreach($state in @('disabled','faulted')){
+    $text=Get-CodexDiagnosticAnalysis (Report @((Entry 0),(Route 1 'needs-exit' 'host-retired' $state))) $null
+    Check ($text.Contains('已停用或发生故障') -and -not $text.Contains('没有通过验证的同目录壁纸会话') -and -not $text.Contains('当时确认了首帧')) ('retired host route meaning '+$state)
+    $text=Get-CodexDiagnosticAnalysis (Report @((Entry 0),(Route 1 'needs-exit' 'host-retired' $state),(Route 2 'cancelled' 'user-cancelled' $state))) $null
+    Check ($text.Contains('取消') -and -not $text.Contains('已停用或发生故障')) ('declined retired offer is the latest route '+$state)
+    $text=Get-CodexDiagnosticAnalysis (Report @((Entry 0),(Route 1 'needs-exit' 'host-retired' $state),(Route 3 'cold' 'manual-retry-cold' $state))) $null
+    Check ($text.Contains('冷启动') -and -not $text.Contains('已停用或发生故障')) ('accepted retired offer ends in the cold route '+$state)
+}
+$text=Get-CodexDiagnosticAnalysis (Report @((Entry 0),(Route 1 'replay' 'host-retired' 'disabled'))) $null
+Check ($text.Contains('路由字段相互矛盾')) 'retired reason belongs to needs-exit only'
 $text=Get-CodexDiagnosticAnalysis (Report @((Entry 0),(Route 1 'activate' 'no-window' 'unchecked' 1),(Route 2 'needs-exit' 'host-unavailable' 'unavailable' 1),(Route 3 'cold' 'manual-retry-cold' 'unavailable' 1))) $null
 Check ($text.Contains('冷启动') -and -not $text.Contains('没有通过验证的同目录壁纸会话')) 'latest route supersedes intermediate needs-exit decision'
 $text=Get-CodexDiagnosticAnalysis (Report @((Entry 0),(Route 1 'needs-exit' 'host-unavailable' 'unavailable' 1)) $oldHost) $null

@@ -122,8 +122,8 @@ function Get-CodexWarmStartEvidence($Report) {
         $decision='unknown';$reason='unknown';$hostState='unknown';$elapsed=-1L;$activations=-1L
         foreach($item in ($routes|Where-Object {$_.ticks -eq $routeAt})){
             $decision=Get-CodexAnalysisEnum $item.record 'decision' @('cold','replay','activate','needs-exit','cancelled','unavailable')
-            $reason=Get-CodexAnalysisEnum $item.record 'reason' @('no-running','existing-window','window-recovered','no-window','activation-timeout','activation-failed','window-timeout','observation-timeout','identity-unavailable','target-ended','host-unavailable','manual-retry-running','manual-retry-cold','user-cancelled','animation-only')
-            $hostState=Get-CodexAnalysisEnum $item.record 'hostState' @('unchecked','unavailable','unverified','managed','disabled','paused','faulted','animation-only')
+            $reason=Get-CodexAnalysisEnum $item.record 'reason' @('no-running','existing-window','window-recovered','no-window','activation-timeout','activation-failed','window-timeout','observation-timeout','identity-unavailable','target-ended','host-unavailable','host-retired','manual-retry-running','manual-retry-cold','user-cancelled','animation-only')
+            $hostState=Get-CodexAnalysisEnum $item.record 'hostState' @('unchecked','unavailable','unverified','managed','disabled','paused','faulted','animation-only','unsupported')
             $elapsed=Get-CodexAnalysisNumber $item.record 'elapsedMs' 31536000000
             $activations=Get-CodexAnalysisNumber $item.record 'activationCount' 1
             [void]$signatures.Add(($decision,$reason,$hostState,$elapsed,$activations -join '|'))
@@ -131,13 +131,16 @@ function Get-CodexWarmStartEvidence($Report) {
         $result.suppressState=$true
         if($signatures.Count -ne 1){$result.lines=@('本次启动路由记录冲突，不能选其中一条确认激活、宿主接入或播放；未采用旧宿主播放证明。');return [pscustomobject]$result}
         if($decision -ceq 'unknown' -or $reason -ceq 'unknown' -or $hostState -ceq 'unknown' -or $elapsed -lt 0 -or $activations -lt 0){$result.lines=@('本次启动路由字段不完整，无法确认激活或壁纸会话；未采用较早路由或旧宿主播放证明。');return [pscustomobject]$result}
-        $reasonPairs=@{'cold'=@('no-running','manual-retry-cold');'replay'=@('existing-window','window-recovered','animation-only');'activate'=@('no-window');'needs-exit'=@('host-unavailable','manual-retry-running');'cancelled'=@('user-cancelled');'unavailable'=@('activation-timeout','activation-failed','window-timeout','observation-timeout','identity-unavailable','target-ended')}
+        $reasonPairs=@{'cold'=@('no-running','manual-retry-cold');'replay'=@('existing-window','window-recovered','animation-only');'activate'=@('no-window');'needs-exit'=@('host-unavailable','host-retired','manual-retry-running');'cancelled'=@('user-cancelled');'unavailable'=@('activation-timeout','activation-failed','window-timeout','observation-timeout','identity-unavailable','target-ended')}
         if($reason -cnotin $reasonPairs[$decision] -or ($decision -ceq 'activate' -and $activations -ne 1)){$result.lines=@('本次启动路由字段相互矛盾，无法确认激活或壁纸会话；未采用较早路由或旧宿主播放证明。');return [pscustomobject]$result}
         switch($decision){
             'cold' {$lines.Add('本次启动路由：冷启动；当次检查未发现仍需复用的官方进程，后续仍须新宿主、首帧和播放证据。');$result.suppressState=$false}
             'replay' {$lines.Add('本次启动路由：重播现有窗口；重播决定本身不是壁纸准备或播放证明。')}
             'activate' {$lines.Add('本次启动路由：未找到合格窗口，已请求激活一次；请求已发出不等于窗口已恢复，也不等于壁纸接入成功。')}
-            'needs-exit' {$lines.Add('本次启动路由：没有通过验证的同目录壁纸会话；程序保留现有客户端。可先保存工作、正常完全退出 Codex，再从本包 Launch.exe 启动；不要强制结束进程或反复连点。')}
+            'needs-exit' {
+                if($reason -ceq 'host-retired'){$lines.Add('本次启动路由：同目录壁纸宿主在这次客户端运行中已停用或发生故障，客户端重新启动前无法恢复壁纸；程序保留现有客户端。可先保存工作、正常完全退出 Codex，再从本包 Launch.exe 启动；不要强制结束进程或反复连点。')}
+                else{$lines.Add('本次启动路由：没有通过验证的同目录壁纸会话；程序保留现有客户端。可先保存工作、正常完全退出 Codex，再从本包 Launch.exe 启动；不要强制结束进程或反复连点。')}
+            }
             'cancelled' {$lines.Add('本次启动路由：用户取消了后续处理，程序保留现有客户端；没有据此确认壁纸播放。')}
             'unavailable' {
                 $reasons=@{'activation-timeout'='激活请求超过期限';'activation-failed'='激活请求失败';'window-timeout'='期限内未获得合格窗口';'observation-timeout'='窗口或身份观察超过期限';'identity-unavailable'='身份观察未能完成';'target-ended'='已选目标失效';'no-window'='未找到合格窗口';'manual-retry-running'='用户再次检查时客户端仍在运行'}
@@ -146,7 +149,7 @@ function Get-CodexWarmStartEvidence($Report) {
             }
         }
         if($decision -ceq 'replay'){
-            $states=@{'managed'='通过验证的同目录宿主会话';'disabled'='通过验证的同目录宿主禁用状态';'paused'='通过验证的同目录宿主暂停状态';'faulted'='通过验证的同目录宿主故障状态';'animation-only'='仅动画重播选择'}
+            $states=@{'managed'='通过验证的同目录宿主会话';'disabled'='通过验证的同目录宿主禁用状态';'paused'='通过验证的同目录宿主暂停状态';'faulted'='通过验证的同目录宿主故障状态';'unsupported'='通过验证的同目录宿主布局不支持状态';'animation-only'='仅动画重播选择'}
             if($states.ContainsKey($hostState)){$lines.Add('本次重播保留'+$states[$hostState]+'；没有重新准备或强制恢复壁纸，不能证明既有壁纸正在播放。')}
             else{$lines.Add('本次重播未确认可用的同目录壁纸宿主；不能把重播当成已有壁纸的证明。')}
         }
@@ -184,7 +187,7 @@ function Get-CodexEarlyDismissalAnalysis($Report) {
         $result.hasDismissal=$true
         $signatures=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);$source='unknown';$intent='unknown';$activation=-1L
         foreach($item in ($skips|Where-Object {$_.ticks -eq $skips[0].ticks})){
-            $source=Get-CodexAnalysisEnum $item.record 'source' @('keyboard','movie-button','pulse-button','window-close','resource-protection','compatibility-fallback')
+            $source=Get-CodexAnalysisEnum $item.record 'source' @('keyboard','movie-button','pulse-button','window-close','resource-protection','compatibility-fallback','target-minimized')
             $intent=Get-CodexAnalysisEnum $item.record 'wallpaperIntent' @('reveal','disabled','preserve','none')
             $activation=Get-CodexAnalysisNumber $item.record 'activationRequested' 1
             [void]$signatures.Add(($source,$intent,$activation -join '|'))
@@ -192,7 +195,7 @@ function Get-CodexEarlyDismissalAnalysis($Report) {
         if($signatures.Count -ne 1){$lines.Add('本次动画结束记录冲突，不能选择其中一条确认来源或壁纸显示意图。')}
         elseif($source -ceq 'unknown' -or $intent -ceq 'unknown' -or $activation -lt 0){$lines.Add('本次动画结束记录字段不完整，不能确认来源或壁纸显示意图。')}
         else{
-            $sourcesText=@{'keyboard'='键盘跳过';'movie-button'='动画按钮';'pulse-button'='转场按钮';'window-close'='窗口关闭';'resource-protection'='资源保护';'compatibility-fallback'='兼容路径回退'}
+            $sourcesText=@{'keyboard'='键盘跳过';'movie-button'='动画按钮';'pulse-button'='转场按钮';'window-close'='窗口关闭';'resource-protection'='资源保护';'compatibility-fallback'='兼容路径回退';'target-minimized'='客户端窗口被最小化'}
             $intentText=@{'reveal'='保留壁纸显示意图，准备可在动画结束后继续';'disabled'='保留已有禁用状态';'preserve'='保留现有壁纸会话状态';'none'='未请求壁纸显示'}
             $lines.Add(('本次动画提前结束：来源为{0}；{1}。这不是壁纸播放成功，仍须后续首帧、播放和样式证据。' -f $sourcesText[$source],$intentText[$intent]))
             $lines.Add(('动画结束时激活请求标记为 {0}；该标记不证明客户端已恢复或显示成功。' -f $activation))

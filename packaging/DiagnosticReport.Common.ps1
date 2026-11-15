@@ -106,7 +106,7 @@ function Convert-FixHandoff([string]$Body,[string]$Utc) {
     $fields=[ordered]@{utc=$Utc}
     if($Body.StartsWith('animation-skip source=',[StringComparison]::Ordinal)){
         $fields.category='animation-skip'
-        $fields.source=Get-FixEventEnum $Body 'source' @('keyboard','movie-button','pulse-button','window-close','resource-protection','compatibility-fallback')
+        $fields.source=Get-FixEventEnum $Body 'source' @('keyboard','movie-button','pulse-button','window-close','resource-protection','compatibility-fallback','target-minimized')
         $fields.wallpaperIntent=Get-FixEventEnum $Body 'wallpaperIntent' @('reveal','disabled','preserve','none')
         $fields.activationRequested=Get-FixEventBoolean $Body 'activationRequested'
         return [pscustomobject]$fields
@@ -114,10 +114,10 @@ function Convert-FixHandoff([string]$Body,[string]$Utc) {
     if($Body.StartsWith('warm-start decision=',[StringComparison]::Ordinal)){
         $fields.category='warm-start'
         $fields.decision=Get-FixEventEnum $Body 'decision' @('cold','replay','activate','needs-exit','cancelled','unavailable')
-        $fields.reason=Get-FixEventEnum $Body 'reason' @('no-running','existing-window','window-recovered','no-window','activation-timeout','activation-failed','window-timeout','observation-timeout','identity-unavailable','target-ended','host-unavailable','manual-retry-running','manual-retry-cold','user-cancelled','animation-only')
+        $fields.reason=Get-FixEventEnum $Body 'reason' @('no-running','existing-window','window-recovered','no-window','activation-timeout','activation-failed','window-timeout','observation-timeout','identity-unavailable','target-ended','host-unavailable','host-retired','manual-retry-running','manual-retry-cold','user-cancelled','animation-only')
         $fields.elapsedMs=Get-FixEventNumber $Body 'elapsedMs' 31536000000 0
         $fields.activationCount=Get-FixEventNumber $Body 'activationCount' 1 0
-        $fields.hostState=Get-FixEventEnum $Body 'hostState' @('unchecked','unavailable','unverified','managed','disabled','paused','faulted','animation-only')
+        $fields.hostState=Get-FixEventEnum $Body 'hostState' @('unchecked','unavailable','unverified','managed','disabled','paused','faulted','animation-only','unsupported')
         return [pscustomobject]$fields
     }
     if($Body.StartsWith('Startup resource protection: ',[StringComparison]::Ordinal)){

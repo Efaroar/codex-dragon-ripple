@@ -17,7 +17,7 @@ function Layout([int]$Second){$r=Phase $Second 38;$r|Add-Member sourcePhase 6;$r
 function Report($Launcher,$HostEvents=@()){return [pscustomobject]@{logs=@([pscustomobject]@{log='output/handoff-latest.log';records=@($Launcher)},[pscustomobject]@{log='output/wallpaper-readiness.log';records=@($HostEvents)})}}
 $sample=Skip 2
 Check ($null -ne $sample -and $sample.category -ceq 'animation-skip' -and $sample.source -ceq 'movie-button' -and $sample.wallpaperIntent -ceq 'reveal' -and $sample.activationRequested -eq 1) 'fixed dismissal fields retained'
-foreach($source in @('keyboard','movie-button','pulse-button','window-close','resource-protection','compatibility-fallback')){Check ((Skip 2 $source).source -ceq $source) ('source enum '+$source)}
+foreach($source in @('keyboard','movie-button','pulse-button','window-close','resource-protection','compatibility-fallback','target-minimized')){Check ((Skip 2 $source).source -ceq $source) ('source enum '+$source)}
 foreach($intent in @('reveal','disabled','preserve','none')){Check ((Skip 2 'keyboard' $intent).wallpaperIntent -ceq $intent) ('intent enum '+$intent)}
 $line=(Stamp 2)+' animation-skip source=window-close wallpaperIntent=reveal activationRequested=True'
 $private=Convert-FixLogEvent ($line+' title=PRIVATE_TITLE key=PRIVATE_KEY path=PRIVATE_PATH token=PRIVATE_TOKEN pid=432123') 'output/handoff-latest.log'

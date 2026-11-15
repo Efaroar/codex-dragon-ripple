@@ -49,6 +49,13 @@ internal static class ExistingClientStartupTests {
             Hooks.RequestExit=budget=>{ExitRequests++;ExitBudgets.Add(budget);Now+=1000;if(ExitBehavior!=null)ExitBehavior(budget);};
             return this;
         }
+        internal int RetiredPrompts;
+        internal Func<int,bool> RetiredBehavior;
+        internal Fixture Retired(){
+            Assisted();
+            Hooks.AskRetiredExit=()=>{RetiredPrompts++;Now+=5000;return RetiredBehavior!=null&&RetiredBehavior(RetiredPrompts);};
+            return this;
+        }
         internal WarmStartupResult<Target> RunAfterRestart(bool wallpaper=true){return ExistingClientStartup.DecideAfterRestart(wallpaper,Hooks,Logs.Add);}
         internal bool Logged(string text){foreach(string line in Logs)if(line.Contains(text))return true;return false;}
     }
@@ -171,6 +178,64 @@ internal static class ExistingClientStartupTests {
         Check(ExistingClientStartup.ClassifyManagedHost(new BridgeStatus{MediaCode=5,DesiredMode="user-paused"})==WarmHostState.Paused,"actual user pause remains paused");
         Check(ExistingClientStartup.ClassifyManagedHost(new BridgeStatus{MediaCode=2,MemoryPressure=true,DesiredMode="enabled"})==WarmHostState.Managed,"resource suspension retains managed intent");
         Check(ExistingClientStartup.ClassifyManagedHost(new BridgeStatus{MediaCode=4,Ready=true})==WarmHostState.Managed,"managed readiness does not claim playback progress");
+        Check(ExistingClientStartup.ClassifyManagedHost(new BridgeStatus{MediaCode=7,DesiredMode="enabled"})==WarmHostState.Unsupported,"an unsupported layout is not a fault that a restart clears");
+        Check(ExistingClientStartup.ClassifyManagedHost(new BridgeStatus{MediaCode=7,Disabled=true,DesiredMode="disabled"})==WarmHostState.Disabled,"a disable still outranks the layout code");
+        Check(ExistingClientStartup.ClassifyManagedHost(new BridgeStatus{MediaCode=6,DesiredMode="enabled"})==WarmHostState.Faulted,"a wallpaper released by the page stays a fault");
+        Check(ExistingClientStartup.ClassifyManagedHost(new BridgeStatus{MediaCode=8,DesiredMode="enabled"})==WarmHostState.Faulted,"an abnormal wallpaper state stays a fault");
+    }
+    // A client whose own host has retired the wallpaper for this run is offered
+    // one ordinary exit instead of a replay. A paused wallpaper, an unsupported
+    // layout and a declined offer change nothing.
+    static void RetiredHostCases(){
+        foreach(var state in new[]{WarmHostState.Disabled,WarmHostState.Faulted}){
+            string name=state==WarmHostState.Disabled?"disabled":"faulted";
+            var f=new Fixture{Host=state}.Retired();var r=f.Run();
+            Check(r.Decision==WarmStartupDecision.Cancelled&&r.Reason=="user-cancelled"&&r.HostState==state,"declined retired offer keeps the client "+name);
+            Check(f.RetiredPrompts==1&&f.AssistedPrompts==0&&f.ExitRequests==0&&f.Prompts==0&&f.Activations==0&&f.Clears==0,"declined retired offer asks once and requests nothing "+name);
+            Check(f.Logged("decision=needs-exit reason=host-retired")&&f.Logged("hostState="+name)&&!f.Logged("reason=host-unavailable"),"retired route is recorded with its own reason "+name);
+            f=new Fixture{Host=state}.Retired();f.RetiredBehavior=n=>true;f.RunningBehavior=n=>false;r=f.Run();
+            Check(r.Decision==WarmStartupDecision.Cold&&r.Reason=="manual-retry-cold"&&f.ExitRequests==1&&f.Clears==1,"accepted retired offer with verified absence permits cold "+name);
+            Check(f.RetiredPrompts==1&&f.AssistedPrompts==0&&f.Prompts==0&&f.Activations==0&&f.Logged("assisted-exit outcome=exited"),"accepted retired offer sends one exit request "+name);
+            f=new Fixture{Host=state}.Retired();f.RetiredBehavior=n=>true;r=f.Run();
+            Check(r.Decision==WarmStartupDecision.Cancelled&&f.ExitRequests==1&&f.Prompts==1&&f.PromptStillRunning[0]&&f.Clears==0,"a client that stays after a retired offer reaches the manual prompt "+name);
+        }
+        foreach(var state in new[]{WarmHostState.Managed,WarmHostState.Paused,WarmHostState.Unsupported}){
+            var f=new Fixture{Host=state}.Retired();var r=f.Run();
+            Check(r.Decision==WarmStartupDecision.Replay&&r.HostState==state&&f.RetiredPrompts==0&&f.AssistedPrompts==0&&f.ExitRequests==0,"no exit is offered for "+state);
+        }
+        var g=new Fixture{Host=WarmHostState.Unsupported};var s=g.Run();
+        Check(s.Decision==WarmStartupDecision.Replay&&g.Logged("hostState=unsupported"),"unsupported layout is recorded by name");
+        // The offer needs the exit request too; without it the old replay stays.
+        g=new Fixture{Host=WarmHostState.Disabled};g.Hooks.AskRetiredExit=()=>{g.RetiredPrompts++;return true;};s=g.Run();
+        Check(s.Decision==WarmStartupDecision.Replay&&g.RetiredPrompts==0,"retired offer needs both hooks");
+        // Wallpaper switched off in the configuration never inspects the host.
+        g=new Fixture{Host=WarmHostState.Disabled}.Retired();s=g.Run(false);
+        Check(s.Decision==WarmStartupDecision.Replay&&s.Reason=="animation-only"&&g.RetiredPrompts==0&&g.Inspections==0,"configured wallpaper-off stays animation-only");
+        // The uninvited after-restart entry leaves a hosted client alone.
+        g=new Fixture{Host=WarmHostState.Disabled}.Retired();s=g.RunAfterRestart();
+        Check(s==null&&g.RetiredPrompts==0&&g.AssistedPrompts==0&&g.Logged("after-restart outcome=already-hosted"),"after-restart entry never offers an exit to a retired host");
+        // A client without this package's host keeps its own offer and reason.
+        g=new Fixture{Host=WarmHostState.Unavailable}.Retired();s=g.Run();
+        Check(s.Decision==WarmStartupDecision.Cancelled&&g.AssistedPrompts==1&&g.RetiredPrompts==0&&g.Logged("reason=host-unavailable"),"unhosted client keeps its own offer");
+    }
+    // A verified client window minimized under the movie keeps a prepared
+    // wallpaper. Every other combination stays on the existing failure route.
+    static void MinimizedTargetCases(){
+        Func<BridgeStatus> prepared=()=>new BridgeStatus{ProtocolVersion=2,Disposition=2,Ready=true,MediaCode=3,DesiredMode="enabled"};
+        Check(MinimizedTargetPolicy.KeepWallpaper(true,0,true,prepared()),"minimized client with prepared media keeps the wallpaper");
+        var state=prepared();state.MediaCode=4;
+        Check(MinimizedTargetPolicy.KeepWallpaper(true,0,true,state),"recoverable media code still counts as prepared");
+        Check(!MinimizedTargetPolicy.KeepWallpaper(false,0,true,prepared()),"a window that is not minimized stays a failure");
+        Check(!MinimizedTargetPolicy.KeepWallpaper(true,1,true,prepared()),"an already sent reveal is not repeated");
+        Check(!MinimizedTargetPolicy.KeepWallpaper(true,-1,true,prepared()),"a wallpaper already given up is not revived");
+        Check(!MinimizedTargetPolicy.KeepWallpaper(true,0,false,prepared()),"an exited host keeps nothing");
+        Check(!MinimizedTargetPolicy.KeepWallpaper(true,0,true,null),"no status keeps nothing");
+        state=prepared();state.Ready=false;Check(!MinimizedTargetPolicy.KeepWallpaper(true,0,true,state),"unprepared media keeps nothing");
+        state=prepared();state.Disabled=true;Check(!MinimizedTargetPolicy.KeepWallpaper(true,0,true,state),"a disabled host keeps nothing");
+        state=prepared();state.MediaCode=6;Check(!MinimizedTargetPolicy.KeepWallpaper(true,0,true,state),"a released wallpaper keeps nothing");
+        state=prepared();state.MediaCode=172;Check(!MinimizedTargetPolicy.KeepWallpaper(true,0,true,state),"a faulted host keeps nothing");
+        state=prepared();state.Disposition=3;Check(!MinimizedTargetPolicy.KeepWallpaper(true,0,true,state),"a client this host did not start keeps nothing");
+        state=prepared();state.ProtocolVersion=1;Check(!MinimizedTargetPolicy.KeepWallpaper(true,0,true,state),"an unknown protocol keeps nothing");
     }
     static void LateObservationCase(){
         using(var release=new ManualResetEvent(false))using(var finished=new ManualResetEvent(false)){
@@ -310,7 +375,7 @@ internal static class ExistingClientStartupTests {
                 catch(Exception error){File.WriteAllText(args[2],error.Message);return 1;}
             }
             if(args.Length==3&&args[0]=="--exit-target")return ExitTarget(args[1],args[2]=="refuse");
-            DecisionCases();AssistedExitCases();AfterRestartCases();HostStatusCases();LateObservationCase();LateActivationCases();AssistedExitNative();NativeParent(Path.Combine(args[0],"native-results.json"));
+            DecisionCases();AssistedExitCases();AfterRestartCases();HostStatusCases();RetiredHostCases();MinimizedTargetCases();LateObservationCase();LateActivationCases();AssistedExitNative();NativeParent(Path.Combine(args[0],"native-results.json"));
             Console.WriteLine("{\"passed\":true,\"checks\":"+checks+",\"actualCodexStarted\":false,\"syntheticDecisionsAndPrivateDesktop\":true}");return 0;
         }catch(Exception error){Console.WriteLine("FAIL: "+error);return 1;}
     }

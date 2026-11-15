@@ -131,6 +131,49 @@ internal static class EarlyAnimationDismissalTests {
         results.Add(new {route=route,lateSession=late,priorTerminalDisable=terminal,passed=error==null,observedCommand=observed,error=error,
             filmClosing=closing,filmClosed=closed,pulseClosing=pulseClosing,pulseClosed=pulseClosed});
     }
+    // The client window is minimized under the movie. The film's real routing
+    // must keep a prepared wallpaper with a plain reveal, and must leave every
+    // other combination on its existing disable route. The native probe is the
+    // only substituted part: no client window exists in this fixture.
+    static BridgeStatus PreparedStatus(string operation){
+        using(var process=Process.GetCurrentProcess()){
+            long created;BridgeNative.CreationTime(process.Handle,out created);
+            return new BridgeStatus{Version=1,ProtocolVersion=2,Disposition=2,HostPid=process.Id,HostCreated=created,CodexPid=process.Id,CodexCreated=created,
+                MediaCode=3,Ready=true,Prepared=true,ActualPhase="prepared",PrepareOperationId=operation,Health="fresh",RefreshCode=1,DiagnosticsVersion=1,
+                LayoutSupported=true,ProbeOnly=false,Attached=true,DocumentGeneration=new string('a',32),MediaGeneration=1,DesiredMode="enabled"};
+        }
+    }
+    static void MinimizedCase(string media,string stage,bool minimized,bool prepared){
+        string token=Guid.NewGuid().ToString("N"),observed=null,error=null;FilmSplash film=null;int closing=0,closed=0;bool kept=minimized&&prepared;
+        try{using(var peer=new Peer(token)){
+            film=Film(media);
+            var session=new BridgeSession(Process.GetCurrentProcess(),token,null);
+            Write(film,"wallpaperSession",session);
+            Write(film,"minimizedProbe",new Func<IntPtr,bool>(window=>minimized));
+            // The owned peer answers one command. Keep the routine status poll away from it.
+            Write(film,"lastWallpaperPoll",1e9);
+            var preparation=(StartupPreparation)Read(film,"preparation");
+            BridgeStatus status=PreparedStatus(preparation.OperationId);
+            if(!prepared){status.Ready=false;status.Prepared=false;status.ActualPhase="preparing";status.MediaCode=2;}
+            typeof(BridgeSession).GetField("lastStatus",Private).SetValue(session,status);
+            Check(preparation.Accept(preparation.Begin(session,0),session,status,0),"synthetic preparation sample accepted");
+            Check(preparation.IsPrepared(session,0)==prepared,"synthetic preparation evidence matches the case");
+            film.Closing+=delegate {closing++;};film.Closed+=delegate {closed++;};
+            if(stage=="handoff"){Write(film,"pulseRendered",true);Write(film,"transitioning",true);Invoke(film,"OnHandoffTick",null,EventArgs.Empty);}
+            else if(stage=="placement"){Write(film,"targetPreparationFailed",true);Invoke(film,"OnLivingWatchdog",0.0);}
+            else Invoke(film,"OnLivingWatchdog",1000000.0);
+            Check((bool)Read(film,"cleaned")&&(bool)Read(film,"done"),"minimized-target route completes cleanup");
+            Check(closing==1&&closed==1,"minimized-target route closes the film exactly once");
+            Check(!film.HandoffSucceeded&&!film.PlaybackSucceeded,"minimized-target route never claims a successful handoff");
+            peer.Finish();observed=peer.Command;
+            Check(observed==(kept?"reveal":"disable"),"expected "+(kept?"reveal":"disable")+", observed "+observed);
+            Check((int)Read(film,"wallpaperRevealRequested")==(kept?1:-1),"wallpaper intent follows the route");
+            Check((bool)Read(film,"minimizedRelease")==kept&&(bool)Read(film,"livingFailed")==!kept,"only the kept wallpaper is a release rather than a failure");
+            Check(!(bool)Read(film,"userSkipped")&&!(bool)Read(film,"resourceSkipped"),"a minimized client is not recorded as a user or resource skip");
+        }}catch(Exception failure){error=failure.GetBaseException().Message;failures++;}
+        finally{Cleanup(film);}
+        results.Add(new {route="target-minimized",stage=stage,minimized=minimized,prepared=prepared,passed=error==null,observedCommand=observed,error=error});
+    }
     sealed class TestApplication:Application {
         internal void SimulateSessionEnding(){
             var e=(SessionEndingCancelEventArgs)Activator.CreateInstance(typeof(SessionEndingCancelEventArgs),
@@ -203,7 +246,7 @@ internal static class EarlyAnimationDismissalTests {
             var wait=Stopwatch.StartNew();
             while((bool)typeof(LauncherDiagnostics).GetField("running",BindingFlags.Static|BindingFlags.NonPublic).GetValue(null)&&wait.ElapsedMilliseconds<2000)Thread.Sleep(10);
             string text=File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"output","handoff-latest.log"));
-            foreach(string source in new[]{"keyboard","movie-button","pulse-button","window-close","resource-protection","compatibility-fallback"})
+            foreach(string source in new[]{"keyboard","movie-button","pulse-button","window-close","resource-protection","compatibility-fallback","target-minimized"})
                 Check(text.Contains("animation-skip source="+source+" wallpaperIntent=reveal activationRequested=True"),"fixed diagnostic source emitted: "+source);
             Check(text.Contains("wallpaperIntent=disabled activationRequested=True"),"terminal disabled intent diagnostic is explicit");
         }catch(Exception failure){error=failure.GetBaseException().Message;failures++;}
@@ -224,6 +267,9 @@ internal static class EarlyAnimationDismissalTests {
                 BeforeActivationCase(media,still,route);
             }
             Case(media,still,"resource-protection",false,false);Case(media,still,"compatibility-fallback",false,false);
+            foreach(string stage in new[]{"handoff","placement","timeout"}){
+                MinimizedCase(media,stage,true,true);MinimizedCase(media,stage,false,true);MinimizedCase(media,stage,true,false);
+            }
             foreach(string guard in new[]{"done","preview","internal-failure","session-ending"}){
                 // System session state did not exist in R15. Its new guard is
                 // classified separately from the shared behavior regressions.
