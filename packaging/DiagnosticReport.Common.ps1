@@ -329,7 +329,7 @@ function Convert-FixLogEvent([string]$Line,[string]$Relative) {
             }
             if($fields.phase -eq 43 -and $normalHeader -and $fields.code -eq 0){
                 # Request/pressure evidence is not proof of resumed playback.
-                $fields.pressureState=Get-FixEventEnum $body 'pressureState' @('suspended','resume-requested')
+                $fields.pressureState=Get-FixEventEnum $body 'pressureState' @('suspended','resume-requested','suspend-unconfirmed','resume-unconfirmed','observed-suspended','observed-clear')
                 foreach($key in @('availableCommitBytes','totalCommitBytes')){$fields[$key]=Get-FixEventNumber $body $key 281474976710656}
             }
             if($fields.phase -eq 45 -and $normalHeader -and $fields.code -eq 0){

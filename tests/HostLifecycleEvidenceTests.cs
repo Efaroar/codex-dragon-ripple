@@ -18,6 +18,9 @@ public static class HostLifecycleEvidenceTests {
     static void Frame(CdpTransport cdp,object packet){var bytes=Encoding.UTF8.GetBytes(Json.Serializer().Serialize(packet));typeof(CdpTransport).GetMethod("Frame",Hidden).Invoke(cdp,new object[]{bytes,bytes.Length});}
     static void Reject(Action action){bool failed=false;try{action();}catch(ArgumentOutOfRangeException){failed=true;}Check(failed,"invalid diagnostic value was accepted");}
     public static int Main(string[] args){try{
+        Check(Configuration.NeedsInitialHide("OpenAI.Codex_26.1111.9664.0_x64__2p2nqsd0c76g0"),"bootstrap-window client retains initial hide");
+        Check(!Configuration.NeedsInitialHide("OpenAI.Codex_26.1117.3838.0_x64__2p2nqsd0c76g0"),"single-window client owns its first show");
+        Check(!Configuration.NeedsInitialHide("OpenAI.Codex_26.1120.1.0_x64__2p2nqsd0c76g0"),"later client uses ordinary initial visibility");
         // Every fixture is in-process. No real app, native window, profile or
         // process is launched, inspected or altered.
         Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"output"));

@@ -9,7 +9,7 @@ public static class AliasCompatibilityTests {
  public static int Main(string[] args){OwnedClient child=null;try{
   string root=Path.GetFullPath(args[0]);Directory.CreateDirectory(root);
   using(var official=OfficialIdentityResolver.ResolveCurrent())using(var alias=OfficialExecutionAlias.Open(official)){
-   child=OwnedClient.Start(official.Executable,HostEnvironment.Build(root),Path.Combine(root,"electron-profile"),null,()=>0,null,alias.Path);
+   child=OwnedClient.Start(official.Executable,HostEnvironment.Build(root),Path.Combine(root,"electron-profile"),null,()=>0,null,alias.Path,Configuration.NeedsInitialHide(official.PackageFullName));
    if(child.PackageFullName!=official.PackageFullName)throw new Exception("package identity mismatch");
    using(var verified=OfficialIdentityResolver.VerifyProcess(child.Pid,child.Created)){
     var cdp=new CdpTransport(child,true);

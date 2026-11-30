@@ -16,6 +16,13 @@ internal sealed class Configuration {
     internal string Exe,Renderer,Media,AlternateMedia;internal bool Enabled;internal int AlternateDiagnostic;
     internal CodexDragon.Official.OfficialIdentitySnapshot Official;
     internal CodexDragon.Official.OfficialExecutionAlias LaunchAlias;
+    // With the single-window startup in 26.1117.3838, SW_HIDE on process
+    // creation can keep the renderer hidden until after media preparation.
+    // Only the older bootstrap-window clients need our initial hide lease.
+    internal static bool NeedsInitialHide(string verifiedPackage){
+        Version version=CodexDragon.Official.OfficialIdentityResolver.PackageVersion(verifiedPackage);
+        return version!=null && version < new Version(26,1117,3838,0);
+    }
     internal static bool AutomaticPolicy(Dictionary<string,object> value){
         return Json.Number(value,"version")==2&&Json.Text(value,"officialFamilyName")=="OpenAI.Codex_2p2nqsd0c76g0"&&
             Json.Text(value,"officialIdentityMode")=="registered-signed"&&!value.ContainsKey("packageFullName")&&!value.ContainsKey("executableSha256");
@@ -317,7 +324,7 @@ internal static class PreparationDiagnostics {
     }
     internal static void RecordMemoryPressure(string pressureState,long elapsed,long availableCommitBytes,long totalCommitBytes){
         try{
-            if((pressureState!="suspended"&&pressureState!="resume-requested")||elapsed<0||elapsed>31536000000L)return;
+            if((pressureState!="suspended"&&pressureState!="resume-requested"&&pressureState!="suspend-unconfirmed"&&pressureState!="resume-unconfirmed"&&pressureState!="observed-suspended"&&pressureState!="observed-clear")||elapsed<0||elapsed>31536000000L)return;
             // This is the caller's pressure sample and command acknowledgement,
             // not a new measurement or confirmation that playback has resumed.
             Enqueue(FormatEvent(43,elapsed,0,null).TrimEnd('\r','\n')+" pressureState="+pressureState+
@@ -570,7 +577,8 @@ internal static class Program {
             if(!isolated&&ExistingOfficial(out existingPid,out existingCreated)){config.ReleaseOfficial();PreparationDiagnostics.RecordEvent(44,startupClock.ElapsedMilliseconds,3,null);PreparationDiagnostics.RecordEvent(startupPhase,startupClock.ElapsedMilliseconds,3,null);state.Existing(existingPid,existingCreated);state.TerminalRead.WaitOne(10000);Thread.Sleep(150);return 0;}
             startupPhase=28;PreparationDiagnostics.RecordEvent(startupPhase,startupClock.ElapsedMilliseconds,0,null);owned=OwnedClient.Start(config.Exe,env,isolatedRoot==null?null:Path.Combine(isolatedRoot,"electron-profile"),state.Started,
                 ()=>{lock(state.Gate){return state.Disabled||state.MediaCode>=100?2:state.RevealEverRequested?1:0;}},
-                (reason,elapsed)=>PreparationDiagnostics.Record(15,elapsed,200+reason),config.LaunchAlias.Path);
+                (reason,elapsed)=>PreparationDiagnostics.Record(15,elapsed,200+reason),config.LaunchAlias.Path,
+                Configuration.NeedsInitialHide(config.Official.PackageFullName));
             state.Started(owned.Pid,owned.Created); // Idempotent ownership commit before any other fallible work.
             try{if(owned.PackageFullName!=config.Official.PackageFullName)throw new HostFailure(60);config.VerifyStarted(owned.Pid,owned.Created);PreparationDiagnostics.RecordEvent(44,startupClock.ElapsedMilliseconds,2,null);}finally{config.ReleaseOfficial();}
             startupPhase=29;PreparationDiagnostics.RecordEvent(startupPhase,startupClock.ElapsedMilliseconds,0,null);var transport=new CdpTransport(owned,isolated);

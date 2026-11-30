@@ -104,6 +104,8 @@ html[data-codex-dragon-background="v1"] #root [data-app-shell-frame="true"] > [d
 html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[data-app-shell-main-surface="default"] > ._WorkspaceContent_yl8z4_2 [data-thread-scroll-footer="true"] > div[aria-hidden="true"].pointer-events-none.absolute.z-0.bottom-0.bg-surface { background-color: transparent !important; }
 html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[data-app-shell-main-surface="default"] > ._WorkspaceContent_yl8z4_2 .thread-scroll-container > div > div[aria-hidden="true"].pointer-events-none.sticky.bottom-0.z-10 > div[aria-hidden="true"].pointer-events-none.absolute.inset-x-0.z-0.from-surface { background-image: none !important; }
 html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[data-app-shell-main-surface="default"] > ._WorkspaceContent_yl8z4_2 [data-thread-scroll-footer="true"]:has([data-thread-focus-mode]) { background-color: transparent !important; }
+/* In 26.1117 the focus-mode background moved to the footer's parent. */
+html[data-codex-dragon-background="v1"] #root main[data-codex-history-swipe-page="true"][data-app-shell-main-surface="default"] .pointer-events-none.absolute.inset-x-0.z-20:has(> [data-thread-scroll-footer="true"] [data-thread-focus-mode]) { background-color: transparent !important; }
 #codex-dragon-stage-v1 { position: absolute; inset: 0; z-index: -20; pointer-events: none; overflow: hidden; background: var(--color-surface, #101518); contain: strict; }
 #codex-dragon-stage-v1 .dragon-media { position: absolute; inset: 0; opacity: .26; }
 #codex-dragon-stage-v1 video, #codex-dragon-stage-v1 canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: right center; }
@@ -173,6 +175,14 @@ html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[d
     documentGeneration = options.documentGeneration; managed = options.managed === true;
     leaseDeadline = performance.now() + 45000; armLease();
     return { ok: true, code: 'configured' };
+  }
+  function requestWakeLease() {
+    leaseNeedsRenew = true;
+    // A shown wallpaper may have slept through the host's 15 s heartbeat.
+    // Keep playback paused and give that controller its ordinary renewal window.
+    leaseDeadline = performance.now() + (attached && revealed ? 45000 : 8000);
+    armLease();
+    notify();
   }
   function renewLease(expected) {
     if (disposed || retired || expected !== documentGeneration) return { ok: false, code: 'stale-generation' };
@@ -401,7 +411,8 @@ html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[d
   let boundShellNodes = [], watchedShellNodes = [], boundStyleNodes = [], watchedStyleNodes = [], bindingAttributes = [];
   const shellAttributeFilter = ['class', 'id', 'aria-hidden', 'data-app-shell-main-surface', 'data-app-shell-frame',
     'data-app-shell-page-surface', 'data-app-shell-workspace-row', 'data-app-shell-main-content-top-fade',
-    'data-app-shell-left-panel-appearance', 'data-composer-surface-variant'];
+    'data-app-shell-left-panel-appearance', 'data-composer-surface-variant', 'data-codex-history-swipe-page',
+    'data-app-shell-workspace', 'data-app-shell-main-content-layout', 'data-app-shell-right-panel-full-width', 'data-app-shell-surface-backing'];
   function attributeSignature(node) { return shellAttributeFilter.map(name => node.getAttribute(name)); }
   function cachedAttributesIntact() {
     // Before attach the shell is revalidated without using this cache. Once
@@ -427,8 +438,21 @@ html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[d
     const modern = new RegExp('^' + name + '-([A-Za-z0-9_-]{6})$').exec(tokens[0]);
     return modern ? { token: tokens[0], hash: modern[1], format: 'rspack' } : null;
   }
+  // 26.1117 uses utility classes for shell paint. Recognize the app's own
+  // attributes and their relationship instead of styling shared utility classes.
+  const contentLayout = 'div[data-app-shell-main-content-layout][data-app-shell-right-panel-full-width]';
+  const backingSelector = 'div[aria-hidden="true"][data-app-shell-surface-backing="true"]';
+  const frameSelector = 'div[data-app-shell-frame="true"][data-app-shell-page-surface="true"]';
+  const workspacePath = 'div[data-app-shell-workspace-row="true"] > div[data-app-shell-workspace="true"]';
+  function semanticMainContent(main) {
+    if (!main.matches('[data-codex-history-swipe-page="true"]') ||
+        !main.closest('[data-app-shell-unified-tab-strip][data-app-shell-page-surface]')) return null;
+    const layouts = main.querySelectorAll(':scope > div > ' + contentLayout);
+    return layouts.length === 1 ? layouts[0].parentElement : null;
+  }
   function bindSurfaceStyle(main, workspace, mainToken, workspaceToken, frameOnly = false) {
-    const core = (frameOnly ? 'frame ' : 'main ') + mainToken.token + ' ' + workspaceToken.token;
+    const semantic = !mainToken;
+    const core = (frameOnly ? 'frame ' : 'main ') + (semantic ? 'attributes' : mainToken.token + ' ' + workspaceToken.token);
     // A composer may mount lazily below the unobserved conversation subtree.
     // Recheck its small semantic signature on existing surface/status checks;
     // never observe chat text or invalidate styles for ordinary token streaming.
@@ -445,7 +469,7 @@ html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[d
     }
     if (attached && !bindingsDirty && bindingMain === main && bindingCore === core && bindingComposer === composer && cachedAttributesIntact()) { layoutReason = 'ready'; return true; }
     layoutReason = 'shell-shape';
-    const bindings = frameOnly ? { Layout: mainToken.token } : { MainContentSurface: mainToken.token, WorkspaceContent: workspaceToken.token };
+    const bindings = semantic ? {} : frameOnly ? { Layout: mainToken.token } : { MainContentSurface: mainToken.token, WorkspaceContent: workspaceToken.token };
     if (composer) bindings.ComposerLayoutRoot = composer;
     const nodes = new Set(), spines = new Set(), containers = new Set([workspace]);
     let ancestor = main, depth = 0;
@@ -494,7 +518,7 @@ html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[d
     for (const node of chrome) { if (node.closest('[data-app-shell-active-page="false"]')) continue; nodes.add(node); containers.add(node); if (!children(node)) return false; }
     const attributeNodes = new Set([...spines, ...containers, ...composerNodes]);
     for (const node of nodes) {
-      if (node.closest('[data-app-shell-active-page="false"]')) continue;
+      if (semantic || node.closest('[data-app-shell-active-page="false"]')) continue;
       for (const name of shellComponents) {
         if (!componentLike(node, name)) continue;
         const actual = componentToken(node, name);
@@ -503,16 +527,22 @@ html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[d
       }
     }
     if (attributeNodes.size > 128) return false;
-    const signature = JSON.stringify(bindings);
+    const signature = core + JSON.stringify(bindings);
     if (signature !== styleBinding) {
       // Change exact selectors only. All paint values and accessibility rules
       // remain byte-for-byte from the audited template; removal rolls back.
       let css = styleTemplate.replace(/_([A-Za-z]+)_(?:yl8z4|boifs)_2\b/g, (token, name) => bindings[name] || token);
+      if (semantic) {
+        css = css.replaceAll('._MainContentSurface_yl8z4_2', '[data-codex-history-swipe-page="true"]')
+          .replaceAll('._WorkspaceContent_yl8z4_2', 'div:has(> ' + contentLayout + ')')
+          .replace('[data-app-shell-frame="true"] > [data-app-shell-workspace-row="true"] > div[aria-hidden="true"]._PageSurface_yl8z4_2',
+            frameSelector + ' > ' + workspacePath + ' > ' + backingSelector);
+      }
       if (frameOnly) {
         // The audited shell also hosts home/settings pages without a main.
         // Only this exact frame's composer and inert decoration are styled.
-        const frameSelector = '[data-app-shell-frame="true"].' + mainToken.token;
-        css = css.replace('main[data-app-shell-main-surface="default"] .', frameSelector + ' .');
+        const composerScope = semantic ? frameSelector : '[data-app-shell-frame="true"].' + mainToken.token;
+        css = css.replace('main[data-app-shell-main-surface="default"] .', composerScope + ' .');
       }
       style.textContent = css;
       styleBinding = signature;
@@ -543,6 +573,19 @@ html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[d
     if (!selected) { layoutReason = 'main-count'; return null; }
     if (layoutAudit.layoutAuditActiveFrameCount !== 1) return null;
     layoutReason = 'frame-token';
+    if (!componentLike(selected, 'Layout') && !componentLike(selected, 'PageSurfaceLayout') &&
+        selected.matches(frameSelector) && selected.hasAttribute('data-app-shell-application-menu-bar')) {
+      const rows = selected.querySelectorAll(':scope > div[data-app-shell-workspace-row="true"]');
+      const workspaces = selected.querySelectorAll(':scope > ' + workspacePath);
+      if (rows.length !== 1 || workspaces.length !== 1) return null;
+      const decorations = workspaces[0].querySelectorAll(':scope > [data-app-shell-surface-backing]');
+      const mains = selected.querySelectorAll('main');
+      if (decorations.length !== 1 || !decorations[0].matches(backingSelector) || mains.length > 128 ||
+          Array.from(mains).some(node => !node.closest('[data-app-shell-active-page="false"]'))) return null;
+      if (!bindSurfaceStyle(selected, workspaces[0], null, null, true)) return null;
+      layoutSurfaceKind = 'frame';
+      return selected;
+    }
     const token = componentToken(selected, 'Layout'), pageToken = componentToken(selected, 'PageSurfaceLayout');
     layoutAudit.layoutAuditLayoutTokenValid = token ? 1 : 0;
     layoutAudit.layoutAuditPageLayoutTokenValid = pageToken ? 1 : 0;
@@ -598,7 +641,14 @@ html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[d
       if (main.closest('[data-app-shell-active-page="false"]')) continue;
       if (selected) { layoutReason = 'main-count'; return null; }
       const actualMain = componentToken(main, 'MainContentSurface');
-      if (!actualMain) { layoutReason = 'main-token'; return null; }
+      if (!actualMain) {
+        layoutReason = 'main-token';
+        if (componentLike(main, 'MainContentSurface')) return null;
+        const content = semanticMainContent(main);
+        if (!content) return null;
+        selected = main; selectedChild = content;
+        continue;
+      }
       layoutReason = 'workspace-shape';
       let actualWorkspace = null;
       for (const child of main.children) {
@@ -919,7 +969,7 @@ html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[d
       scheduleIdleRelease();
     } else if (!manuallyPaused && (!deferred || revealed || !mediaReady)) {
       clearIdleTimer();
-      if (managed) { leaseNeedsRenew = true; pauseVideo(); code = 'unverified'; leaseDeadline = performance.now() + 8000; armLease(); notify(); }
+      if (managed) { pauseVideo(); code = 'unverified'; requestWakeLease(); }
       else { armRevealTimer(); resume(); }
     }
   }
@@ -1023,7 +1073,7 @@ html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[d
   }
   function onMediaError() { if (attached && !disposed && video.error !== null) fail('media-error'); }
   function onFreeze() { if (disposed || retired) return; frozen = true; prepareOperationId = ''; preparedGeneration = 0; commitAccepted = false; clearPending(); clearLease(); suspendGap(); pauseVideo(); notify(); }
-  function onResume() { if (disposed || retired) return; frozen = false; if (managed) { leaseNeedsRenew = true; leaseDeadline = performance.now() + 8000; armLease(); notify(); } else onVisibility(); }
+  function onResume() { if (disposed || retired) return; frozen = false; if (managed) requestWakeLease(); else onVisibility(); }
   const api = Object.freeze({ attach, dispose, status, reveal, pause, memoryPressure: setMemoryPressure, configure, renewLease, prepare, commit, recover, retire });
   video.addEventListener('error', onMediaError);
   video.addEventListener('ended', onEnded);

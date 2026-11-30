@@ -1,6 +1,6 @@
 'use strict';
 // Original MP4 in a fresh offline browser. Explicitly delivers stale callbacks
-// and a captured lease timeout; no wall-clock sleep, pressure allocation, or app.
+// and a captured lease timeout. Tray restore delays acknowledgement for a heartbeat.
 // node Test-RendererAsyncLifecycle.cjs output.json ambient.mp4 [renderer.js]
 const fs=require('fs'),path=require('path'),assert=require('assert/strict'),crypto=require('crypto');
 const {chromium}=require('playwright');
@@ -20,7 +20,7 @@ let browser;const started=Date.now(),deadline=setTimeout(()=>{if(browser)void br
   window.frameCallbacks=[];const frame=HTMLVideoElement.prototype.requestVideoFrameCallback;
   HTMLVideoElement.prototype.requestVideoFrameCallback=function(fn){frameCallbacks.push(fn);return frame.call(this,fn);};
   window.leaseCallbacks=[];const timeout=window.setTimeout;
-  window.setTimeout=(fn,ms,...args)=>{if(ms>44000&&ms<=45000)leaseCallbacks.push(()=>fn(...args));return timeout(fn,ms,...args);};
+  window.setTimeout=(fn,ms,...args)=>{if(ms>44000&&ms<=45000)leaseCallbacks.push(()=>fn(...args));if(ms===120000)window.hiddenIdleRelease=()=>fn(...args);return timeout(fn,ms,...args);};
   window.docGeneration='0123456789abcdef0123456789abcdef';window.operation='123456789abcdef0123456789abcdef0';
   window.syntheticHidden=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>syntheticHidden});Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>syntheticHidden?'hidden':'visible'});
  });
@@ -36,7 +36,15 @@ let browser;const started=Date.now(),deadline=setTimeout(()=>{if(browser)void br
  await page.evaluate(()=>leaseCallbacks[0]());s=await status();check('Cancelled lease callback cannot retire paused session',s.attached&&s.actualPhase==='paused'&&s.code==='paused');
  await page.evaluate(()=>{__codexDragonWallpaperV1.renewLease(docGeneration);__codexDragonWallpaperV1.reveal();__codexDragonWallpaperV1.renewLease(docGeneration);});await visible();
  await page.evaluate(()=>{window.beforeFreeze=frameCallbacks.slice();document.dispatchEvent(new Event('freeze'));for(const fn of beforeFreeze)fn(performance.now(),{presentedFrames:2000000});});s=await status();check('Freeze keeps playback paused despite old frames',s.frozen&&!s.playing);await page.evaluate(()=>document.dispatchEvent(new Event('resume')));s=await status();check('Resume awaits fresh controller lease',s.leaseNeedsRenew&&!s.playing);await page.evaluate(()=>__codexDragonWallpaperV1.renewLease(docGeneration));await visible();check('Correct renewed lease resumes existing attachment',(await status()).attached);
- await page.evaluate(()=>{syntheticHidden=true;document.dispatchEvent(new Event('visibilitychange'));});s=await status();check('Hidden managed page pauses actual media',s.documentHidden&&!s.playing&&s.videoPaused);await page.evaluate(()=>{syntheticHidden=false;document.dispatchEvent(new Event('visibilitychange'));});s=await status();check('Visibility restoration requires renewed lease',s.leaseNeedsRenew&&!s.playing);await page.evaluate(()=>__codexDragonWallpaperV1.renewLease(docGeneration));await visible();check('Visibility acknowledgement resumes single decoder',await page.locator('video').count(),1);
+ await page.evaluate(()=>{syntheticHidden=true;document.dispatchEvent(new Event('visibilitychange'));});
+ s=await status();check('Hidden managed page pauses actual media',s.documentHidden&&!s.playing&&s.videoPaused);
+ await page.evaluate(()=>hiddenIdleRelease());
+ s=await status();check('Long tray stay unloads decoder on same attachment',s.dormant&&s.attached&&!s.mediaReady);
+ await page.evaluate(()=>{syntheticHidden=false;document.dispatchEvent(new Event('visibilitychange'));});
+ await page.waitForTimeout(16000);
+ s=await status();check('Tray restore waits through a missed heartbeat without retiring',s.attached&&s.leaseNeedsRenew&&!s.playing);
+ await page.evaluate(()=>__codexDragonWallpaperV1.renewLease(docGeneration));await visible();
+ check('Visibility acknowledgement resumes single decoder',await page.locator('video').count(),1);
  await page.evaluate(()=>{window.savedApi=__codexDragonWallpaperV1;leaseCallbacks[leaseCallbacks.length-1]();});s=await status();check('Current lease expiry releases attachment',!s.attached&&s.actualPhase==='retired'&&s.code==='control-lease-expired');await page.evaluate(()=>{for(const fn of frameCallbacks)fn(performance.now(),{presentedFrames:3000000});});s=await status();check('Old frames cannot revive retired session',!s.attached&&!s.playing&&!s.stageVisible&&!s.firstFrameConfirmed);check('Retired session cannot reveal',(await page.evaluate(()=>__codexDragonWallpaperV1.reveal())).ok,false);
  await page.evaluate(()=>{savedApi.dispose();for(const fn of frameCallbacks)fn(performance.now(),{presentedFrames:4000000});});check('Disposed generation cannot be revived',await page.evaluate(()=>savedApi.status().disposed&&!savedApi.status().attached));check('Dispose removes own nodes',await page.locator('#codex-dragon-stage-v1,#codex-dragon-file-v1,#codex-dragon-style-v1').count(),0);check('No page errors',errors,[]);report.passed=true;
 })().catch(e=>{report.error=String(e.stack||e);process.exitCode=1;}).finally(async()=>{clearTimeout(deadline);if(browser)await browser.close();report.elapsedMs=Date.now()-started;fs.writeFileSync(output,JSON.stringify(report,null,2));console.log(JSON.stringify({passed:report.passed,checks:report.checks.length,elapsedMs:report.elapsedMs,error:report.error}));});

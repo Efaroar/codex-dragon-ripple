@@ -25,6 +25,27 @@ let browser;const started=Date.now();const deadline=setTimeout(()=>{if(browser)v
  const context=await browser.newContext({viewport:{width:1000,height:700}});await context.route('**/*',r=>r.abort());const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(String(e)));page.setDefaultTimeout(2500);
  const status=()=>page.evaluate(()=>__codexDragonWallpaperV1.status());
  async function setup(mutate=null,html=shell){await page.setContent('<html><head><style>'+css+'</style></head><body>'+html+'</body></html>');if(mutate)await page.evaluate(mutate);const installed=await page.evaluate(source);check('Install '+report.checks.length,installed.ok);return status();}
+ // 26.1117 keeps the shell data attributes but removed its CSS-module class names.
+ const discussion='<div data-app-shell-page-surface="true" data-app-shell-unified-tab-strip="false"><div><main id="newMain" data-codex-history-swipe-page="true" data-app-shell-main-surface="default"><div id="content"><div data-app-shell-main-content-layout="thread-edge-scroll" data-app-shell-right-panel-full-width="false"><div data-thread-scroll-footer="true"><div id="footerPaint" class="pointer-events-none absolute z-0 bottom-0 bg-surface" aria-hidden="true"></div>'+composer.replace('_ComposerLayoutRoot_test2_8','ComposerLayoutRoot-XCKS7O')+'</div></div></div></main></div></div>';
+ const utilityShell='<div id="root"><div id="frame" data-app-shell-frame="true" data-app-shell-page-surface="true" data-app-shell-application-menu-bar="true"><div data-app-shell-workspace-row="true"><div data-app-shell-workspace="true"><div id="decoration" aria-hidden="true" data-app-shell-surface-backing="true"></div>'+discussion+'</div></div></div></div>';
+ const paint=()=>document.head.append(Object.assign(document.createElement('style'),{textContent:'#newMain,#content::before,#footerPaint{background:white}#content::before{content:""}'}));
+ check('Utility shell conversation recognized',(await setup(paint,utilityShell)).layoutSurfaceKind,'main');
+ await page.evaluate(()=>document.documentElement.setAttribute('data-codex-dragon-background','v1'));
+ for(const id of ['newMain','decoration','footerPaint'])check('Transparent utility shell '+id,await page.locator('#'+id).evaluate(n=>getComputedStyle(n).backgroundColor),'rgba(0, 0, 0, 0)');
+ check('Workspace pseudo-element cleared',await page.locator('#content').evaluate(n=>getComputedStyle(n,'::before').backgroundColor),'rgba(0, 0, 0, 0)');
+ check('Utility shell composer glass',await page.locator('#composer').evaluate(n=>getComputedStyle(n).backgroundColor.includes('/ 0.6)')));
+ await page.evaluate(()=>{
+   const footer=document.querySelector('[data-thread-scroll-footer]'),wrapper=document.createElement('div');
+   wrapper.id='footerParent';wrapper.className='pointer-events-none absolute inset-x-0 z-20';wrapper.style.backgroundColor='white';
+   footer.before(wrapper);wrapper.append(footer);
+   const focus=document.createElement('div');focus.setAttribute('data-thread-focus-mode','true');footer.append(focus);
+ });
+ check('Focus mode footer parent transparent',await page.locator('#footerParent').evaluate(n=>getComputedStyle(n).backgroundColor),'rgba(0, 0, 0, 0)');
+ check('Ambiguous workspace rejected',(await setup(()=>document.querySelector('#newMain').append(document.querySelector('#content').cloneNode(true)),utilityShell)).layoutSupported,false);
+ check('Missing semantic main signature rejected',(await setup(()=>document.querySelector('#newMain').removeAttribute('data-codex-history-swipe-page'),utilityShell)).layoutSupported,false);
+ const home=utilityShell.replace(discussion,composer);
+ check('Utility home recognized',(await setup(null,home)).layoutSurfaceKind,'frame');
+ check('Utility home without inert backing rejected',(await setup(()=>document.querySelector('#decoration').removeAttribute('aria-hidden'),home)).layoutSupported,false);
  let s=await setup();check('Official frame route without conversation main supported',s.layoutSupported);check('Frame surface kind',s.layoutSurfaceKind,'frame');check('Frame reason',s.layoutReason,'ready');boundedAudit(s);check('Known frame audit evidence',audit(s),{FrameCount:1,ActiveFrameCount:1,AnyMainCount:0,ActiveAnyMainCount:0,PageSurfaceFrameCount:1,LayoutTokenValid:1,PageLayoutTokenValid:1,FrameHashMatches:1,PageSurfaceFlag:1,DirectRowCount:1,DecorationCount:1,DecorationValid:1,ComposerCount:1,ComposerAmbiguous:0});
  const observed=await page.evaluate(hostObservation);check('Actual host phase38 observation retains renderer kind',observed.layoutSurfaceKind,'frame');check('Actual host phase38 frame counters',[observed.layoutMainCount,observed.layoutActiveMainCount,observed.layoutFrameCount,observed.layoutActiveFrameCount,observed.layoutWorkspaceRowCount],[0,0,1,1,1]);check('Actual host phase45 audit fields survive observation',audit(observed),audit(s));
  await page.evaluate(()=>document.documentElement.setAttribute('data-codex-dragon-background','v1'));

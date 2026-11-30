@@ -541,7 +541,7 @@ internal sealed class WallpaperSession {
             lock(state.Gate){if(!config.Enabled)state.Disabled=true;state.MediaCode=2;}
             memory=memoryFactory(state.Work);preparationMemory=memory;
             if(!Disabled)Prepare();
-            preparationMemory=null;var pressure=new MemoryPressurePolicy{Pressured=preparationPressured};var clock=Stopwatch.StartNew();bool appliedPressure=preparationPressured;
+            preparationMemory=null;var pressure=new MemoryPressurePolicy{Pressured=preparationPressured};var clock=Stopwatch.StartNew();bool? appliedPressure=preparationPressured;
             for(;;){
                 bool disable,reveal,pause;long refresh,operation,intent;string prepare,commit;
                 lock(state.Gate){disable=state.Disabled;reveal=state.RequestedReveal;pause=state.RequestedPause;state.RequestedReveal=false;state.RequestedPause=false;refresh=state.RefreshRequested>state.RefreshTaken?state.RefreshRequested:0;if(refresh>0)state.RefreshTaken=refresh;prepare=state.RequestedPrepare;commit=state.RequestedCommit;state.RequestedPrepare=state.RequestedCommit=null;operation=state.OperationRequested;intent=state.IntentRevision;}
@@ -549,7 +549,21 @@ internal sealed class WallpaperSession {
                 if(disable){DisposeRenderer();lock(state.Gate){state.Ready=false;state.MediaCode=6;state.Disabled=true;state.ClearDiagnostics();}return;}
                 if(memory!=null){
                     bool low=memory.IsLow(),high=!low&&memory.IsHigh();pressure.Update(low,high,clock.ElapsedMilliseconds);
-                    if(pressure.Pressured!=appliedPressure&&(pressure.Pressured?!Disabled:MutationAllowed(intent))){if(!Json.Bool(Eval(Key+".memoryPressure("+(pressure.Pressured?"true":"false")+")",false,1500),"ok"))throw new HostFailure(71);appliedPressure=pressure.Pressured;RecordPressure(appliedPressure?"suspended":"resume-requested",memory);}
+                    if(appliedPressure.HasValue&&pressure.Pressured!=appliedPressure.Value&&(pressure.Pressured?!Disabled:MutationAllowed(intent))){
+                        try{
+                            if(!Json.Bool(Eval(Key+".memoryPressure("+(pressure.Pressured?"true":"false")+")",false,1500),"ok"))throw new HostFailure(71);
+                            appliedPressure=pressure.Pressured;
+                            RecordPressure(pressure.Pressured?"suspended":"resume-requested",memory);
+                        }catch(HostFailure error){
+                            if(error.Code!=37||error.TimeoutStage!=3||transportLost||targetLost||cdp.Faulted)throw;
+                            RecordPressure(pressure.Pressured?"suspend-unconfirmed":"resume-unconfirmed",memory);
+                            lock(state.Gate){if(!state.RevealEverRequested)throw;}
+                            // The page may already have acted on this command. Wait for
+                            // its validated status before making another pressure decision.
+                            appliedPressure=null;
+                            ClearTimedOutProof();
+                        }
+                    }
                 }
                 if(MutationAllowed(intent)&&prepare==null&&commit==null){
                     var renewed=RuntimeRead(Key+".renewLease('"+state.DocumentGeneration+"')",intent);
@@ -589,6 +603,10 @@ internal sealed class WallpaperSession {
                 var current=RuntimeRead(Key+".status()",intent);
                 if(current==null){if(refresh>0)state.CompleteRefresh(refresh,3);if(prepare!=null||commit!=null)state.CompleteOperation(operation,2);continue;}
                 UpdateStatus(current);
+                if(!appliedPressure.HasValue){
+                    appliedPressure=Json.Bool(current,"memoryPressure");
+                    RecordPressure(appliedPressure.Value?"observed-suspended":"observed-clear",memory);
+                }
                 if(prepareReplyTimedOut&&MutationAllowed(intent)&&OperationRemaining(operation)>0&&
                     Json.Text(current,"prepareOperationId")==prepare&&Json.Number(current,"mediaGeneration")==prepareGeneration&&
                     Json.Bool(current,"prepared")&&Json.Bool(current,"mediaReady")&&(isolated||Json.Bool(current,"layoutSupported"))&&Json.Bool(current,"attached")&&!Json.Bool(current,"disposed")&&!Json.Bool(current,"commitAccepted")&&

@@ -239,7 +239,7 @@ internal sealed class OwnedClient : IDisposable {
         }}
         finally{lock(visibilityGate){try{if(OwnLiveProcess())ClearMarker();}catch{}Native.Close(ref launcherParent);visibilityStopped=true;}try{visibilityWake.Dispose();}catch{}}
     }
-    internal static OwnedClient Start(string exe,IDictionary<string,string> environment,string isolatedProfile,Action<int,long> created,Func<int> releaseRequested=null,Action<int,long> initialDiagnostic=null,string launchEntry=null) {
+    internal static OwnedClient Start(string exe,IDictionary<string,string> environment,string isolatedProfile,Action<int,long> created,Func<int> releaseRequested=null,Action<int,long> initialDiagnostic=null,string launchEntry=null,bool initiallyHide=false) {
         IntPtr childRead=IntPtr.Zero,parentWrite=IntPtr.Zero,parentRead=IntPtr.Zero,childWrite=IntPtr.Zero,list=IntPtr.Zero,handles=IntPtr.Zero,env=IntPtr.Zero;
         var sa=new Native.SecurityAttributes{Size=Marshal.SizeOf(typeof(Native.SecurityAttributes)),Inherit=true};
         Native.ProcessInformation pi=new Native.ProcessInformation();bool transferred=false,attributesInitialized=false;OwnedClient client=null;
@@ -267,7 +267,7 @@ internal sealed class OwnedClient : IDisposable {
             // remaining buffered while the caller is already awaiting a reply.
             FileStream write=null;try{write=new FileStream(new SafeFileHandle(parentWrite,true),FileAccess.Write,1,false);parentWrite=IntPtr.Zero;}catch{read.Dispose();throw;}
             client=new OwnedClient(read,write,exe);
-            if(client.BeginInitialVisibility(releaseRequested,initialDiagnostic)){startup.Info.Flags=1;startup.Info.Show=0;}
+            if(initiallyHide && client.BeginInitialVisibility(releaseRequested,initialDiagnostic)){startup.Info.Flags=1;startup.Info.Show=0;}
             // No Job creation, breakaway flag, shell, TCP port, or inherited
             // miscellaneous handle. Child endpoints are the only handle list.
             if(!Native.CreateProcessW(processEntry,new StringBuilder(args),IntPtr.Zero,IntPtr.Zero,true,0x00080000|0x00000400,env,Path.GetDirectoryName(exe),ref startup,out pi))throw new HostFailure(21);

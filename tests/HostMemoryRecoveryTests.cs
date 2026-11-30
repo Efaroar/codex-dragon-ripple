@@ -21,9 +21,12 @@ internal static class HostMemoryRecoveryTests {
  sealed class Peer:FileStream {
   internal Fixture Owner;internal Action<Request> Before;internal readonly Dictionary<string,int> Counts=new Dictionary<string,int>();
   internal bool Attached,PressureApplied,ManualPause,Revealed,Disposed;internal long Generation;internal bool GuardRejected;
+  internal string DropReplyOnce;
   internal Peer(string path):base(path,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.ReadWrite,1,FileOptions.Asynchronous){}
   internal int Count(string key){lock(Counts){int value;return Counts.TryGetValue(key,out value)?value:0;}}
-  void Reply(Request r,object value,bool raw=false){var packet=Json.Obj("id",Json.Get(r.Packet,"id"),"result",raw?value:Json.Obj("result",Json.Obj("type","object","value",value)));if(r.Packet.ContainsKey("sessionId"))packet["sessionId"]=Json.Get(r.Packet,"sessionId");var bytes=Encoding.UTF8.GetBytes(Json.Serializer().Serialize(packet));typeof(CdpTransport).GetMethod("Frame",Private).Invoke(Owner.Transport,new object[]{bytes,bytes.Length});}
+  void Reply(Request r,object value,bool raw=false){
+   if(r.Kind==DropReplyOnce){DropReplyOnce=null;return;}
+   var packet=Json.Obj("id",Json.Get(r.Packet,"id"),"result",raw?value:Json.Obj("result",Json.Obj("type","object","value",value)));if(r.Packet.ContainsKey("sessionId"))packet["sessionId"]=Json.Get(r.Packet,"sessionId");var bytes=Encoding.UTF8.GetBytes(Json.Serializer().Serialize(packet));typeof(CdpTransport).GetMethod("Frame",Private).Invoke(Owner.Transport,new object[]{bytes,bytes.Length});}
   internal Dictionary<string,object> Status(){bool ready=Attached&&!PressureApplied&&!Disposed;bool playing=ready&&Revealed&&!ManualPause;return Json.Obj(
    "attached",Attached&&!Disposed,"mediaReady",ready,"prepared",ready,"disposed",Disposed,"playing",playing,"wallpaperApplied",playing,"revealed",Revealed,"layoutSupported",true,
    "manuallyPaused",ManualPause,"probeOnly",false,"firstFrameConfirmed",playing,"documentHidden",false,"stageVisible",playing,"code",Disposed?"disposed":PressureApplied&&Attached?"hibernating":ready?Revealed?"playing":"prepared":"loading","mediaTimeMs",playing?100:0,
@@ -114,7 +117,17 @@ internal static class HostMemoryRecoveryTests {
   using(var f=new Fixture(root,true)){Check(f.Prepare()==null,"Status fixture prepared");foreach(object bad in new object[]{null,"true",1}){var status=f.Peer.Status();status["memoryPressure"]=bad;bool rejected=false;try{typeof(WallpaperSession).GetMethod("UpdateStatus",Private).Invoke(f.Session,new object[]{status});}catch(TargetInvocationException e){var h=e.InnerException as HostFailure;rejected=h!=null&&h.Code==70;}Check(rejected,"Missing or malformed pressure state rejected");}f.State.ClearDiagnostics();Check(!f.State.MemoryPressure&&!Json.Bool(Json.Map(Json.Serializer().DeserializeObject(f.State.Snapshot())),"memoryPressure"),"Diagnostics clear pressure proof");}
  }
  static void ControllerRecovery(string root){
+  using(var f=new Fixture(root,false)){
+   f.Peer.DropReplyOnce="pressure-on";
+   f.State.Command("reveal");f.Start();
+   Check(Until(()=>f.State.Playing,2500),"Wallpaper played before tray pressure");
+   f.Critical=true;f.State.Work.Set();
+   Check(Until(()=>f.State.MemoryPressure&&f.State.Attached,4000),"Lost suspend reply is confirmed by fresh status");
+   Check(f.Peer.Count("pressure-on")==1&&!f.State.Disabled&&!f.State.Playing,"Late suspend acknowledgement does not retire or replay");
+   f.Stop();Check(f.Failure==null,"Same controller survived missing suspend acknowledgement");f.NoReplay();
+  }
   using(var f=new Fixture(root,true)){
+   f.Peer.DropReplyOnce="pressure-off";
    f.State.Command("reveal");f.Start();Check(Until(()=>f.Peer.Count("reveal")==1&&f.State.MemoryPressure,2500),"Early reveal reaches suspended controller promptly");Suspended(f);
    Check(!PreparationWatchdog.Expire(f.State,120000)&&!PreparationWatchdog.Expire(f.State,600000)&&!f.State.Disabled&&!f.State.Ready,"Revealed critical suspension survives old startup watchdog without fabricated readiness");
    string document=f.State.DocumentGeneration;f.Critical=false;f.State.Work.Set();
