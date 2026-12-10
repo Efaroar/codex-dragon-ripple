@@ -33,12 +33,10 @@ Codex 启动动画与动态壁纸个性化版本，由 Efaroar 维护。
 3. 在 **Windows PowerShell 5.1** 中进入本仓库，执行以下命令。`D:\CodexDragon-Media` 是示例路径，请替换成实际解压目录。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1 `
-  -MediaRoot 'D:\CodexDragon-Media' `
-  -OutputDirectory "$PWD\dist\CodexDragon-Ripple-34.16.0.11-Windows-x64-full"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1 -MediaRoot 'D:\CodexDragon-Media'
 ```
 
-构建会逐项验证 `media-manifest.json` 中全部 46 项素材的大小和 SHA-256，编译四个程序，并生成发行清单和 ZIP。输出目录必须尚不存在；仅构建目录时可加 `-SkipZip`。
+默认产物位于 `dist`，文件名使用本页列出的完整 ZIP 名称。构建会逐项验证 `media-manifest.json` 中全部 46 项素材的大小和 SHA-256，编译四个程序，并生成发行清单和 ZIP。输出目录必须尚不存在；仅构建目录时可加 `-SkipZip`。
 
 `launcher.config.xml` 是不含账号、密钥或本机安装路径的通用模板，官方客户端身份由启动器自动识别。
 

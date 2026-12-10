@@ -1,5 +1,16 @@
 # 维护说明
 
+## 发布版本与下载说明
+
+1. 准备新版时，在 `build-inputs/RuntimeMetadata.cs` 的 `RippleRelease.Number` 填入四段版本号。程序版本和标准便携包名使用这个数值。用于诊断的描述后缀在同文件的 `AssemblyInformationalVersion` 中。
+2. 在 Windows PowerShell 5.1 中运行 `.\Build.ps1 -MediaRoot <完整素材目录>`。默认构建在 `dist` 中生成与版本对应的完整 ZIP 和同名 `.sha256`。构建会在计算发行清单前生成包内说明。显式指定 `-OutputDirectory` 时，本地 ZIP 仍沿用所选目录的名称。
+3. 在对应提交上创建带 `v` 前缀的版本标签，发布正式 Release。先将标准名称的 ZIP 和校验文件传到草稿，然后发布为最新版。GitHub Actions 会根据最新版标签和这两个附件，把对应的 README 和快速入门同步到默认分支。
+4. 如果发布后才上传附件，或由另一个工作流使用 `GITHUB_TOKEN` 发布，可以在 Actions 的 **Sync portable release documentation** 中从默认分支手动重跑。工作流需要向默认分支写入文档的权限。
+
+下载说明的正文维护在 `packaging/templates/README.md.in` 与 `packaging/templates/QUICK-START.txt.in`。保留版本和 ZIP 名的占位符。要在本地预览，运行 `.\packaging\Sync-ReleaseDocs.ps1 -Version <四段版本号>`；用 `-DestinationDirectory` 可指定已有的预览目录。
+
+## 本机启动入口
+
 1. 备份正在使用的完整安装目录与快捷方式，备份保存在仓库之外。
 2. 在新目录构建，验证发行清单和相关回归，不覆盖正在使用的程序。
 3. 保留 Astra 头像、原窗口恢复、最小化重播恢复、跨视频帧衔接和底部透明规则。

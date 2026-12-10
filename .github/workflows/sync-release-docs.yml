@@ -1,0 +1,66 @@
+name: Sync portable release documentation
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: sync-portable-release-docs
+  queue: max
+
+jobs:
+  sync:
+    if: >-
+      (github.event_name == 'release' && !github.event.release.prerelease) ||
+      (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Sync the guides with the latest published portable ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $endpoint = "repos/$env:GITHUB_REPOSITORY/releases/latest"
+          $latest = gh api $endpoint | ConvertFrom-Json
+          if ($env:GITHUB_EVENT_NAME -eq 'release' -and $env:EVENT_TAG -cne $latest.tag_name) {
+            Write-Host 'A different release is marked as latest.'
+            return
+          }
+          if ($latest.draft -or $latest.prerelease -or $latest.tag_name -cnotmatch '^v([0-9]+(?:\.[0-9]+){3})$') {
+            throw 'Expected a published stable release tagged vA.B.C.D.'
+          }
+          $version = $Matches[1]
+          . ./packaging/PackageTools.ps1
+          $zip = Get-ReleaseArchiveName -Version $version
+          foreach ($file in $zip, "$zip.sha256") {
+            $uploaded = @($latest.assets | Where-Object { $_.name -ceq $file -and $_.state -eq 'uploaded' -and $_.size -gt 0 })
+            if ($uploaded.Count -ne 1) { throw "Missing complete release asset: $file" }
+          }
+
+          ./packaging/Sync-ReleaseDocs.ps1 -Version $version
+          git add -- README.md QUICK-START.txt
+          if (-not (git diff --cached --name-only)) {
+            Write-Host 'The guides already match the latest release.'
+            return
+          }
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Sync portable download instructions for $($latest.tag_name)"
+          git pull --rebase origin $env:DEFAULT_BRANCH
+          if ((gh api $endpoint --jq '.tag_name') -cne $latest.tag_name) {
+            Write-Host 'A newer release was selected while preparing the guides.'
+            return
+          }
+          git push origin "HEAD:refs/heads/$env:DEFAULT_BRANCH"

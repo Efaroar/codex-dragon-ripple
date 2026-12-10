@@ -1,4 +1,4 @@
-龙娘涟漪 · Codex — 34.16.0.11 个性化整合版
+龙娘涟漪 · Codex — 个性化整合版
 
 基于社区 R16，提交 1f799814af52c14c8a6a000bee60f1fb238e55dc。
 原项目：mytjxs/codex-startup-animation

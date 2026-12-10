@@ -55,4 +55,4 @@ README.txt 和 START-HERE.txt 保留上游版本说明与历史测试记录，
 个性化维护：https://github.com/Efaroar/codex-dragon-ripple
 本版本不是 OpenAI 官方发行版。上游署名、来源说明和字体许可均保留，
 详见 NOTICE.md、SOURCE-PROVENANCE.txt 和 FONT-LICENSE.txt。
-本版本在现有电脑已完成实机验收；其他电脑及未来客户端大改仍可能需要适配。
+本版适配的客户端版本和已验证的运行环境见对应的 Release 说明。

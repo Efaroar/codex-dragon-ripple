@@ -1,6 +1,12 @@
 ﻿Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 function Get-Sha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
+function Get-ReleaseArchiveName([string]$Version) {
+    if ($Version -cnotmatch '\A(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){3}\z') {
+        throw 'Expected a release number with four numeric components, such as 34.16.0.11.'
+    }
+    return "CodexDragon-Ripple-$Version-Windows-x64-full.zip"
+}
 function Assert-RegularPath([string]$Path) {
     $full=[IO.Path]::GetFullPath($Path)
     if($full.StartsWith('\\') -or $full.Substring(2).Contains(':')){throw 'Local filesystem paths only; UNC paths and alternate data streams are unsupported.'}

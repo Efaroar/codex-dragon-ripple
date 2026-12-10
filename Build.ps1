@@ -1,13 +1,21 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$MediaRoot,
-    [string]$OutputDirectory=(Join-Path $PSScriptRoot 'dist\CodexDragon'),
+    [string]$OutputDirectory,
     [switch]$SkipZip
 )
 . (Join-Path $PSScriptRoot 'packaging\PackageTools.ps1')
 Assert-SupportedPlatform
 $source=Assert-RegularPath $PSScriptRoot
 $media=Assert-RegularPath $MediaRoot
+$metadata=[IO.File]::ReadAllText((Join-Path $source 'build-inputs/RuntimeMetadata.cs'))
+$numbers=[regex]::Matches($metadata,'(?m)^\s*internal const string Number = "([^"]+)";')
+if ($numbers.Count -ne 1) { throw 'Expected one release number in RuntimeMetadata.cs.' }
+$releaseVersion=$numbers[0].Groups[1].Value
+$archiveName=Get-ReleaseArchiveName -Version $releaseVersion
+if (-not $PSBoundParameters.ContainsKey('OutputDirectory')) {
+    $OutputDirectory=Join-Path (Join-Path $source 'dist') ([IO.Path]::GetFileNameWithoutExtension($archiveName))
+}
 $output=Assert-RegularPath $OutputDirectory
 if(Test-Path -LiteralPath $output){throw 'Build output already exists. Choose a new output directory; this build never erases an existing release.'}
 $mediaManifest=Get-Content -LiteralPath (Join-Path $source 'media-manifest.json') -Raw -Encoding UTF8|ConvertFrom-Json
@@ -73,16 +81,20 @@ foreach($name in @('Run-Diagnostics.ps1','One-Click-Diagnostics.cmd','Check-All-
 Copy-Item -LiteralPath (Join-Path $source 'README.txt') -Destination $output
 Copy-Item -LiteralPath (Join-Path $source 'FONT-LICENSE.txt') -Destination $output
 Copy-Item -LiteralPath (Join-Path $source 'START-HERE.txt') -Destination $output
-foreach($name in @('QUICK-START.txt','NOTICE.md','SOURCE-PROVENANCE.txt')){Copy-Item -LiteralPath (Join-Path $source $name) -Destination $output}
+foreach($name in @('NOTICE.md','SOURCE-PROVENANCE.txt')){Copy-Item -LiteralPath (Join-Path $source $name) -Destination $output}
 # Include the complete reviewed source in the user ZIP; no history, credentials,
 # previous deployments, application binaries, profiles or local logs are copied.
 $codeTarget=Join-Path $output 'source';[IO.Directory]::CreateDirectory($codeTarget)|Out-Null
-$codeFiles=@('Build.ps1','README.md','README.txt','CHANGELOG.md','NOTICE.md','FONT-LICENSE.txt','media-manifest.json','launcher.config.xml','renderer.js','.gitignore','.gitattributes','SOURCE-PROVENANCE.txt','START-HERE.txt','PERSONAL-NOTES.txt','QUICK-START.txt')
+$codeFiles=@('Build.ps1','README.txt','CHANGELOG.md','NOTICE.md','FONT-LICENSE.txt','media-manifest.json','launcher.config.xml','renderer.js','.gitignore','.gitattributes','SOURCE-PROVENANCE.txt','START-HERE.txt','PERSONAL-NOTES.txt')
 foreach($name in $codeFiles){Copy-Item -LiteralPath (Join-Path $source $name) -Destination $codeTarget}
 foreach($folder in @('src','wallpaper-host-src','packaging','build-inputs','tests','docs')){Copy-Item -LiteralPath (Join-Path $source $folder) -Destination $codeTarget -Recurse}
+$binary=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $output 'Launch.exe'))
+if ($binary.FileVersion -cne $releaseVersion) { throw 'Compiled file version differs from the release number.' }
+& (Join-Path $source 'packaging/Sync-ReleaseDocs.ps1') -Version $releaseVersion -DestinationDirectory $codeTarget
+Copy-Item -LiteralPath (Join-Path $codeTarget 'QUICK-START.txt') -Destination $output
 Write-Utf8 (Join-Path $output 'build/build-receipt.json') (@{schemaVersion=1;compiler='Windows .NET Framework 4.x csc.exe';components=@($compiled);sourcePathsAreRelative=$true;fullMediaVerified=$true}|ConvertTo-Json -Depth 6)
 $records=@(Get-ChildItem -LiteralPath $output -Recurse -File|Sort-Object FullName|ForEach-Object {[ordered]@{path=$_.FullName.Substring($output.Length+1).Replace('\','/');bytes=$_.Length;sha256=Get-Sha256 $_.FullName}})
-Write-Utf8 (Join-Path $output 'release-manifest.json') (@{schemaVersion=1;product='CodexDragonPublic';version='34.16.0.11-shell-1204';files=$records}|ConvertTo-Json -Depth 6)
+Write-Utf8 (Join-Path $output 'release-manifest.json') (@{schemaVersion=1;product='CodexDragonPublic';version=$binary.ProductVersion;files=$records}|ConvertTo-Json -Depth 6)
 Test-PackageFiles $output (Read-PackageManifest $output)
 if(-not $SkipZip) {
     $zip=$output+'.zip';if(Test-Path -LiteralPath $zip){throw 'ZIP already exists; choose a fresh output directory.'}

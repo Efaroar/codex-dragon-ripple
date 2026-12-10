@@ -1,0 +1,58 @@
+龙娘涟漪 · Codex {{RELEASE_VERSION}} — 完整便携版
+
+一、换电脑使用
+
+1. 系统需要 Windows 10/11 x64、.NET Framework 4.8 或更高版本。
+   先安装官方 Microsoft Store Codex，并确认官方客户端能正常运行。
+   本包包含动画和壁纸程序，不包含官方 Codex 客户端或账号登录数据。
+2. 登录有权访问本私有仓库的 GitHub 账号，在 Releases 的 Assets 中下载：
+   {{RELEASE_ZIP}}
+   GitHub 自动生成的 Source code ZIP/TAR 只含源码，不能直接运行。
+3. 将完整 ZIP 全部解压到一个新的、可写的固定目录，保留所有子目录。
+   不要在压缩包内运行，也不要仅拷贝 Launch.exe；不要覆盖正在使用的目录。
+4. 保存工作，正常完整退出 Codex，然后双击最外层的 Launch.exe。
+   通常不需要管理员权限，也不需要执行 Install.ps1 或 Install-and-Bind.cmd。
+5. 启动器自动识别当前电脑上的官方客户端，首次使用通用默认配置。
+   账号登录、壁纸偏好及窗口状态在新电脑上重新建立；没有携带旧电脑的个人配置。
+
+二、桌面和开始菜单使用 Astra 头像
+
+先把解压目录放在准备长期保留的位置，再为 Launch.exe 创建桌面快捷方式，
+名称使用“龙娘涟漪 · Codex”。Launch.exe 已内置 Astra 头像；如需手动指定，
+打开快捷方式属性，将图标设为同目录的 astra-avatar.ico。
+按 Win+R，输入 shell:programs，将该快捷方式复制到打开的开始菜单程序目录。
+若同名入口已存在，先查看目标路径并备份，避免重复创建。
+第一次实际重启后检查整个开始菜单，确认没有多出重复的 ChatGPT 入口。
+
+三、这个完整包保留了什么
+
+- Astra 头像，四个程序组件均使用该头像。
+- 动画结束后恢复原窗口位置、尺寸及最大化状态。
+- 最小化重播恢复最小化前的正常窗口或最大化状态。
+- 视频切换时保留上一帧，等待下一段真实出帧后淡入，修复背景闪烁。
+- 兼容客户端底部输入区背景结构变化，修复底部白条。
+- 社区 R16 的跳过动画、重复启动、慢启动与页面适配改进。
+- 全部 46 项媒体、图片和字体资源，其中包含 6 段视频；无需联网补素材。
+
+四、校验和说明文件
+
+下载后可在 PowerShell 执行：
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\{{RELEASE_ZIP}}'
+将结果与 Release 中同名 .zip.sha256 文件比较。
+解压后运行 Diagnostics\Check-All-Files.cmd 可校验包内文件完整性。
+需要排查问题时再运行 Diagnostics\One-Click-Diagnostics.cmd，报告留在本机。
+当前包没有运行日志、诊断报告、备份、聊天数据、账号数据或个人运行配置。
+
+本说明优先说明“龙娘涟漪”的换机使用方式。
+README.txt 和 START-HERE.txt 保留上游版本说明与历史测试记录，
+其中“候选包”“未上传 GitHub”等措辞描述的是上游当时的交付状态。
+对应源码、构建脚本、测试和维护文档在 source 目录。
+
+五、来源
+
+原项目：https://github.com/mytjxs/codex-startup-animation
+社区维护与发布：https://github.com/HanwenZhang-George/codex-startup-animation
+个性化维护：https://github.com/Efaroar/codex-dragon-ripple
+本版本不是 OpenAI 官方发行版。上游署名、来源说明和字体许可均保留，
+详见 NOTICE.md、SOURCE-PROVENANCE.txt 和 FONT-LICENSE.txt。
+本版适配的客户端版本和已验证的运行环境见对应的 Release 说明。
