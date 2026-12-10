@@ -2,7 +2,7 @@
 
 Codex 启动动画与动态壁纸个性化版本，由 Efaroar 维护。
 
-当前版本：**34.16.0.1**。基于 HanwenZhang-George 社区 R16，保留 Astra 头像，并整合窗口恢复、视频切换防闪烁和底部输入区透明度修复。
+当前版本：**34.16.0.11**。基于 HanwenZhang-George 社区 R16，保留 Astra 头像，并整合窗口恢复、视频切换防闪烁和底部输入区透明度修复。
 
 ## 保留和改进
 
@@ -14,7 +14,7 @@ Codex 启动动画与动态壁纸个性化版本，由 Efaroar 维护。
 
 ## 下载完整便携版
 
-换电脑直接使用，请登录有权访问本私有仓库的 GitHub 账号，从 [Releases](https://github.com/Efaroar/codex-dragon-ripple/releases/latest) 下载 **`CodexDragon-Ripple-34.16.0.1-Windows-x64-full.zip`**。
+换电脑直接使用，请登录有权访问本私有仓库的 GitHub 账号，从 [Releases](https://github.com/Efaroar/codex-dragon-ripple/releases/latest) 下载 **`CodexDragon-Ripple-34.16.0.11-Windows-x64-full.zip`**。
 
 完整包包含四个已编译程序、全部 46 项媒体与字体资源（含 6 段视频）、Astra 头像及对应源码，无需另行收集视频或编译。GitHub 自动生成的 `Source code` 压缩包只含源码。
 
@@ -35,7 +35,7 @@ Codex 启动动画与动态壁纸个性化版本，由 Efaroar 维护。
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1 `
   -MediaRoot 'D:\CodexDragon-Media' `
-  -OutputDirectory "$PWD\dist\CodexDragon-Ripple-34.16.0.1"
+  -OutputDirectory "$PWD\dist\CodexDragon-Ripple-34.16.0.11-Windows-x64-full"
 ```
 
 构建会逐项验证 `media-manifest.json` 中全部 46 项素材的大小和 SHA-256，编译四个程序，并生成发行清单和 ZIP。输出目录必须尚不存在；仅构建目录时可加 `-SkipZip`。
