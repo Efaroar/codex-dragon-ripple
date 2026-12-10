@@ -1,6 +1,6 @@
 using System.Runtime.Versioning;
 using System.Reflection;
 [assembly:TargetFramework(".NETFramework,Version=v4.8",FrameworkDisplayName=".NET Framework 4.8")]
-[assembly:AssemblyVersion("34.16.0.10")]
-[assembly:AssemblyFileVersion("34.16.0.10")]
-[assembly:AssemblyInformationalVersion("34.16.0.10-tray-recovery")]
+[assembly:AssemblyVersion("34.16.0.11")]
+[assembly:AssemblyFileVersion("34.16.0.11")]
+[assembly:AssemblyInformationalVersion("34.16.0.11-shell-1204")]

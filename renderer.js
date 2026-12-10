@@ -412,7 +412,8 @@ html[data-codex-dragon-background="v1"] #root main[data-codex-history-swipe-page
   const shellAttributeFilter = ['class', 'id', 'aria-hidden', 'data-app-shell-main-surface', 'data-app-shell-frame',
     'data-app-shell-page-surface', 'data-app-shell-workspace-row', 'data-app-shell-main-content-top-fade',
     'data-app-shell-left-panel-appearance', 'data-composer-surface-variant', 'data-codex-history-swipe-page',
-    'data-app-shell-workspace', 'data-app-shell-main-content-layout', 'data-app-shell-right-panel-full-width', 'data-app-shell-surface-backing'];
+    'data-app-shell-workspace', 'data-app-shell-main-content-layout', 'data-app-shell-right-panel-full-width', 'data-app-shell-surface-backing',
+    'data-app-shell-compact-page-gutter', 'data-app-shell-main-pane', 'data-app-shell-application-menu-bar'];
   function attributeSignature(node) { return shellAttributeFilter.map(name => node.getAttribute(name)); }
   function cachedAttributesIntact() {
     // Before attach the shell is revalidated without using this cache. Once
@@ -441,14 +442,31 @@ html[data-codex-dragon-background="v1"] #root main[data-codex-history-swipe-page
   // 26.1117 uses utility classes for shell paint. Recognize the app's own
   // attributes and their relationship instead of styling shared utility classes.
   const contentLayout = 'div[data-app-shell-main-content-layout][data-app-shell-right-panel-full-width]';
+  const mainPane = 'div[data-app-shell-main-pane="true"]:is([data-app-shell-right-panel-full-width="true"],[data-app-shell-right-panel-full-width="false"])';
+  const contentWrapper = 'div:has(> :is(' + contentLayout + ', ' + mainPane + '))';
   const backingSelector = 'div[aria-hidden="true"][data-app-shell-surface-backing="true"]';
   const frameSelector = 'div[data-app-shell-frame="true"][data-app-shell-page-surface="true"]';
   const workspacePath = 'div[data-app-shell-workspace-row="true"] > div[data-app-shell-workspace="true"]';
   function semanticMainContent(main) {
-    if (!main.matches('[data-codex-history-swipe-page="true"]') ||
-        !main.closest('[data-app-shell-unified-tab-strip][data-app-shell-page-surface]')) return null;
-    const layouts = main.querySelectorAll(':scope > div > ' + contentLayout);
-    return layouts.length === 1 ? layouts[0].parentElement : null;
+    if (!main.matches('[data-codex-history-swipe-page="true"]')) return null;
+    if (main.closest('[data-app-shell-unified-tab-strip][data-app-shell-page-surface]')) {
+      const layouts = main.querySelectorAll(':scope > div > ' + contentLayout);
+      if (layouts.length === 1) return layouts[0].parentElement;
+    }
+    // 26.1204 exposes a main pane even when workspace mode and inline titlebar
+    // are absent. Verify the owning page and shell before clearing their paint.
+    const page = main.closest('div[data-app-shell-compact-page-gutter][data-app-shell-page-surface]');
+    const workspace = page && page.closest(workspacePath);
+    const frame = workspace && workspace.parentElement.parentElement;
+    if (!frame || !frame.matches('div[data-app-shell-frame="true"][data-app-shell-application-menu-bar]') ||
+        frame !== main.closest('[data-app-shell-frame="true"]')) return null;
+    const backings = workspace.querySelectorAll(':scope > [data-app-shell-surface-backing]');
+    const pageSurface = frame.getAttribute('data-app-shell-page-surface');
+    if (pageSurface === 'true') {
+      if (backings.length !== 1 || !backings[0].matches(backingSelector)) return null;
+    } else if (pageSurface !== 'false' || backings.length !== 0) return null;
+    const panes = main.querySelectorAll(':scope > div > ' + mainPane);
+    return panes.length === 1 ? panes[0].parentElement : null;
   }
   function bindSurfaceStyle(main, workspace, mainToken, workspaceToken, frameOnly = false) {
     const semantic = !mainToken;
@@ -534,7 +552,7 @@ html[data-codex-dragon-background="v1"] #root main[data-codex-history-swipe-page
       let css = styleTemplate.replace(/_([A-Za-z]+)_(?:yl8z4|boifs)_2\b/g, (token, name) => bindings[name] || token);
       if (semantic) {
         css = css.replaceAll('._MainContentSurface_yl8z4_2', '[data-codex-history-swipe-page="true"]')
-          .replaceAll('._WorkspaceContent_yl8z4_2', 'div:has(> ' + contentLayout + ')')
+          .replaceAll('._WorkspaceContent_yl8z4_2', contentWrapper)
           .replace('[data-app-shell-frame="true"] > [data-app-shell-workspace-row="true"] > div[aria-hidden="true"]._PageSurface_yl8z4_2',
             frameSelector + ' > ' + workspacePath + ' > ' + backingSelector);
       }

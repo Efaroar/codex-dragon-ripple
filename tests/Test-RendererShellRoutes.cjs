@@ -46,6 +46,77 @@ let browser;const started=Date.now();const deadline=setTimeout(()=>{if(browser)v
  const home=utilityShell.replace(discussion,composer);
  check('Utility home recognized',(await setup(null,home)).layoutSurfaceKind,'frame');
  check('Utility home without inert backing rejected',(await setup(()=>document.querySelector('#decoration').removeAttribute('aria-hidden'),home)).layoutSupported,false);
+ // 26.1204 mounts its main pane in the workspace body under a compact-gutter page.
+ const currentDiscussion = `
+   <div data-app-shell-page-surface="true" data-app-shell-compact-page-gutter="false">
+     <main id="newMain" data-codex-history-swipe-page="true" data-app-shell-main-surface="default">
+       <div id="content" class="workspaceBody-Ln0n19">
+         <div id="pane" data-app-shell-workspace-layout="thread-edge-scroll" data-app-shell-main-pane="true"
+              data-app-shell-inline-titlebar="true" data-app-shell-right-panel-full-width="false">
+           <div id="currentFooter" class="footer-A8ZvKV pointer-events-none absolute inset-x-0 z-20 bottom-0">
+             <div data-thread-scroll-footer="true">
+               <div class="thread-composer-column">
+                 <div data-pip-obstacle="thread-footer">
+                   ${composer.replace('_ComposerLayoutRoot_test2_8', 'ComposerLayoutRoot-XCKS7O')}
+                 </div>
+               </div>
+             </div>
+           </div>
+         </div>
+       </div>
+     </main>
+   </div>`;
+ const currentShell = utilityShell.replace(discussion, currentDiscussion)
+   .replace('id="frame"', 'id="frame" data-app-shell-feature-navigation="true"');
+ check('26.1204 recognizes the active conversation', (await setup(paint, currentShell)).layoutSurfaceKind, 'main');
+ await page.locator('#codex-dragon-file-v1').setInputFiles(media);
+ check('26.1204 attaches the packaged video', (await page.evaluate(() => __codexDragonWallpaperV1.attach())).ok);
+ await page.waitForFunction(() => {
+   const state = __codexDragonWallpaperV1.status();
+   return state.firstFrameConfirmed && state.wallpaperApplied && state.stageVisible;
+ }, undefined, { timeout: 10000 });
+ check('26.1204 decoded video has dimensions', (await status()).videoWidth > 0);
+ for (const id of ['newMain', 'decoration']) {
+   check('26.1204 clears paint on ' + id, await page.locator('#' + id).evaluate(n => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)');
+ }
+ await page.evaluate(() => {
+   document.querySelector('[data-pip-obstacle="thread-footer"]').setAttribute('data-thread-focus-mode', 'true');
+   const rule = document.createElement('style');
+   rule.textContent = '#currentFooter:has([data-thread-focus-mode]){background-color:white}';
+   document.head.append(rule);
+ });
+ check('26.1204 full-width focus footer stays transparent', await page.locator('#currentFooter').evaluate(n => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)');
+ check('26.1204 workspace pseudo-element transparent', await page.locator('#content').evaluate(n => getComputedStyle(n, '::before').backgroundColor), 'rgba(0, 0, 0, 0)');
+ check('26.1204 composer retains glass', await page.locator('#composer').evaluate(n => getComputedStyle(n).backgroundColor.includes('/ 0.6)')));
+ await page.locator('textarea').fill('Current layout');
+ check('26.1204 composer accepts text', await page.locator('textarea').inputValue(), 'Current layout');
+ await page.evaluate(() => __codexDragonWallpaperV1.dispose());
+
+ check('26.1204 recognizes a pane without optional workspace mode or titlebar',
+   (await setup(() => {
+     const pane = document.getElementById('pane');
+     pane.removeAttribute('data-app-shell-workspace-layout');
+     pane.removeAttribute('data-app-shell-inline-titlebar');
+   }, currentShell)).layoutSupported);
+ const noBacking = () => {
+   document.getElementById('frame').setAttribute('data-app-shell-page-surface', 'false');
+   document.querySelector('[data-app-shell-compact-page-gutter]').setAttribute('data-app-shell-page-surface', 'false');
+   document.getElementById('decoration').remove();
+   const style = document.createElement('style');
+   style.textContent = '#newMain,#content::before{background-color:white}#content::before{content:""}';
+   document.head.append(style);
+ };
+ check('26.1204 recognizes a page without optional backing', (await setup(noBacking, currentShell)).layoutSupported);
+ await page.evaluate(() => document.documentElement.setAttribute('data-codex-dragon-background', 'v1'));
+ check('26.1204 clears opaque workspace with no backing', await page.locator('#content').evaluate(n => getComputedStyle(n, '::before').backgroundColor), 'rgba(0, 0, 0, 0)');
+ const rejectedCurrentLayouts = [
+   ['duplicate main panes', () => { const pane = document.getElementById('pane'); pane.after(pane.cloneNode()); }],
+   ['pane outside the workspace', () => document.getElementById('root').append(document.querySelector('[data-app-shell-compact-page-gutter]'))],
+   ['interactive backing', () => document.getElementById('decoration').removeAttribute('aria-hidden')]
+ ];
+ for (const [label, mutate] of rejectedCurrentLayouts) {
+   check('26.1204 rejects ' + label, (await setup(mutate, currentShell)).layoutSupported, false);
+ }
  let s=await setup();check('Official frame route without conversation main supported',s.layoutSupported);check('Frame surface kind',s.layoutSurfaceKind,'frame');check('Frame reason',s.layoutReason,'ready');boundedAudit(s);check('Known frame audit evidence',audit(s),{FrameCount:1,ActiveFrameCount:1,AnyMainCount:0,ActiveAnyMainCount:0,PageSurfaceFrameCount:1,LayoutTokenValid:1,PageLayoutTokenValid:1,FrameHashMatches:1,PageSurfaceFlag:1,DirectRowCount:1,DecorationCount:1,DecorationValid:1,ComposerCount:1,ComposerAmbiguous:0});
  const observed=await page.evaluate(hostObservation);check('Actual host phase38 observation retains renderer kind',observed.layoutSurfaceKind,'frame');check('Actual host phase38 frame counters',[observed.layoutMainCount,observed.layoutActiveMainCount,observed.layoutFrameCount,observed.layoutActiveFrameCount,observed.layoutWorkspaceRowCount],[0,0,1,1,1]);check('Actual host phase45 audit fields survive observation',audit(observed),audit(s));
  await page.evaluate(()=>document.documentElement.setAttribute('data-codex-dragon-background','v1'));
