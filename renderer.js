@@ -15,6 +15,10 @@
   const previousMarker = document.documentElement.getAttribute(marker);
   const style = document.createElement('style');
   style.id = styleId;
+  const frameSelector = 'div[data-app-shell-frame="true"][data-app-shell-page-surface="true"]';
+  const rowSelector = 'div[data-app-shell-workspace-row="true"]';
+  const workspaceSelector = 'div[data-app-shell-workspace="true"]';
+  const combinedWorkspace = rowSelector + '[data-app-shell-workspace="true"]';
   const styleTemplate = `
 /* Continuous wallpaper with clear window chrome. Keep text and controls opaque;
    only the audited background surfaces are transparent. */
@@ -34,6 +38,11 @@ html[data-codex-dragon-background="v1"] #root :is(
   ._LeftPanel_yl8z4_2,
   #app-shell-sidebar
 ) { background-color: transparent !important; }
+
+/* 26.1212 paints the docked background on the combined row, or as a
+   gradient on its frame when the application menu occupies the titlebar. */
+html[data-codex-dragon-background="v1"] #root ${frameSelector}:has(> ${combinedWorkspace}) { background-image: none !important; }
+html[data-codex-dragon-background="v1"] #root ${frameSelector} > ${combinedWorkspace} { background-color: transparent !important; }
 
 /* The list gets a thin tint, with no blur or per-row compositing surface. */
 html[data-codex-dragon-background="v1"] #root :is(
@@ -106,6 +115,11 @@ html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[d
 html[data-codex-dragon-background="v1"] #root main._MainContentSurface_yl8z4_2[data-app-shell-main-surface="default"] > ._WorkspaceContent_yl8z4_2 [data-thread-scroll-footer="true"]:has([data-thread-focus-mode]) { background-color: transparent !important; }
 /* In 26.1117 the focus-mode background moved to the footer's parent. */
 html[data-codex-dragon-background="v1"] #root main[data-codex-history-swipe-page="true"][data-app-shell-main-surface="default"] .pointer-events-none.absolute.inset-x-0.z-20:has(> [data-thread-scroll-footer="true"] [data-thread-focus-mode]) { background-color: transparent !important; }
+/* The thread composer now draws its edge fade and bottom fill on the outer
+   footer. Keep the native opaque backdrop requested by transient overlays. */
+html[data-codex-dragon-background="v1"] #root main[data-codex-history-swipe-page="true"][data-app-shell-main-surface="default"] .pointer-events-none.absolute.inset-x-0.z-20:has(> [data-thread-scroll-footer="true"] [data-thread-composer-backdrop] [data-composer-body]):not(:has([data-thread-footer-opaque])) {
+  &::before, &::after { background: none !important; }
+}
 #codex-dragon-stage-v1 { position: absolute; inset: 0; z-index: -20; pointer-events: none; overflow: hidden; background: var(--color-surface, #101518); contain: strict; }
 #codex-dragon-stage-v1 .dragon-media { position: absolute; inset: 0; opacity: .26; }
 #codex-dragon-stage-v1 video, #codex-dragon-stage-v1 canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: right center; }
@@ -445,26 +459,41 @@ html[data-codex-dragon-background="v1"] #root main[data-codex-history-swipe-page
   const mainPane = 'div[data-app-shell-main-pane="true"]:is([data-app-shell-right-panel-full-width="true"],[data-app-shell-right-panel-full-width="false"])';
   const contentWrapper = 'div:has(> :is(' + contentLayout + ', ' + mainPane + '))';
   const backingSelector = 'div[aria-hidden="true"][data-app-shell-surface-backing="true"]';
-  const frameSelector = 'div[data-app-shell-frame="true"][data-app-shell-page-surface="true"]';
-  const workspacePath = 'div[data-app-shell-workspace-row="true"] > div[data-app-shell-workspace="true"]';
+  const backedWorkspaces = ':is(' + frameSelector + ' > ' + rowSelector + ' > ' + workspaceSelector +
+    ', ' + frameSelector + ' > ' + combinedWorkspace + ')';
+  function semanticWorkspace(frame) {
+    const rows = frame.querySelectorAll(':scope > ' + rowSelector);
+    if (rows.length !== 1) return null;
+    const row = rows[0];
+    const nested = row.querySelectorAll(':scope > ' + workspaceSelector);
+    // A single owner is required across both the nested and combined shells.
+    const combined = row.matches(combinedWorkspace);
+    if (nested.length !== (combined ? 0 : 1)) return null;
+    const workspace = combined ? row : nested[0];
+    const backings = workspace.querySelectorAll(':scope > [data-app-shell-surface-backing]');
+    const pageSurface = frame.getAttribute('data-app-shell-page-surface');
+    if (pageSurface === 'true') {
+      if (backings.length !== 1 || !backings[0].matches(backingSelector)) return null;
+    } else if (pageSurface !== 'false' || backings.length !== 0) return null;
+    return workspace;
+  }
   function semanticMainContent(main) {
     if (!main.matches('[data-codex-history-swipe-page="true"]')) return null;
     if (main.closest('[data-app-shell-unified-tab-strip][data-app-shell-page-surface]')) {
       const layouts = main.querySelectorAll(':scope > div > ' + contentLayout);
       if (layouts.length === 1) return layouts[0].parentElement;
     }
-    // 26.1204 exposes a main pane even when workspace mode and inline titlebar
-    // are absent. Verify the owning page and shell before clearing their paint.
-    const page = main.closest('div[data-app-shell-compact-page-gutter][data-app-shell-page-surface]');
-    const workspace = page && page.closest(workspacePath);
-    const frame = workspace && workspace.parentElement.parentElement;
-    if (!frame || !frame.matches('div[data-app-shell-frame="true"][data-app-shell-application-menu-bar]') ||
-        frame !== main.closest('[data-app-shell-frame="true"]')) return null;
-    const backings = workspace.querySelectorAll(':scope > [data-app-shell-surface-backing]');
-    const pageSurface = frame.getAttribute('data-app-shell-page-surface');
-    if (pageSurface === 'true') {
-      if (backings.length !== 1 || !backings[0].matches(backingSelector)) return null;
-    } else if (pageSurface !== 'false' || backings.length !== 0) return null;
+    // 26.1212 removed the gutter marker when it merged the row and workspace.
+    // Require a distinct page inside that workspace, never the frame itself.
+    const frame = main.closest('[data-app-shell-frame="true"]');
+    if (!frame || !frame.matches('div[data-app-shell-application-menu-bar]')) return null;
+    const workspace = semanticWorkspace(frame);
+    if (!workspace || main.closest('[data-app-shell-workspace]') !== workspace) return null;
+    const page = main.closest('div[data-app-shell-page-surface]');
+    if (!page || page === workspace || !workspace.contains(page)) return null;
+    if (workspace.matches(combinedWorkspace)) {
+      if (page.getAttribute('data-app-shell-page-surface') !== frame.getAttribute('data-app-shell-page-surface')) return null;
+    } else if (!page.hasAttribute('data-app-shell-compact-page-gutter')) return null;
     const panes = main.querySelectorAll(':scope > div > ' + mainPane);
     return panes.length === 1 ? panes[0].parentElement : null;
   }
@@ -554,7 +583,7 @@ html[data-codex-dragon-background="v1"] #root main[data-codex-history-swipe-page
         css = css.replaceAll('._MainContentSurface_yl8z4_2', '[data-codex-history-swipe-page="true"]')
           .replaceAll('._WorkspaceContent_yl8z4_2', contentWrapper)
           .replace('[data-app-shell-frame="true"] > [data-app-shell-workspace-row="true"] > div[aria-hidden="true"]._PageSurface_yl8z4_2',
-            frameSelector + ' > ' + workspacePath + ' > ' + backingSelector);
+            backedWorkspaces + ' > ' + backingSelector);
       }
       if (frameOnly) {
         // The audited shell also hosts home/settings pages without a main.
@@ -593,14 +622,11 @@ html[data-codex-dragon-background="v1"] #root main[data-codex-history-swipe-page
     layoutReason = 'frame-token';
     if (!componentLike(selected, 'Layout') && !componentLike(selected, 'PageSurfaceLayout') &&
         selected.matches(frameSelector) && selected.hasAttribute('data-app-shell-application-menu-bar')) {
-      const rows = selected.querySelectorAll(':scope > div[data-app-shell-workspace-row="true"]');
-      const workspaces = selected.querySelectorAll(':scope > ' + workspacePath);
-      if (rows.length !== 1 || workspaces.length !== 1) return null;
-      const decorations = workspaces[0].querySelectorAll(':scope > [data-app-shell-surface-backing]');
+      const workspace = semanticWorkspace(selected);
+      if (!workspace) return null;
       const mains = selected.querySelectorAll('main');
-      if (decorations.length !== 1 || !decorations[0].matches(backingSelector) || mains.length > 128 ||
-          Array.from(mains).some(node => !node.closest('[data-app-shell-active-page="false"]'))) return null;
-      if (!bindSurfaceStyle(selected, workspaces[0], null, null, true)) return null;
+      if (mains.length > 128 || Array.from(mains).some(node => !node.closest('[data-app-shell-active-page="false"]'))) return null;
+      if (!bindSurfaceStyle(selected, workspace, null, null, true)) return null;
       layoutSurfaceKind = 'frame';
       return selected;
     }

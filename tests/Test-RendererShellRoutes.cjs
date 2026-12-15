@@ -117,6 +117,87 @@ let browser;const started=Date.now();const deadline=setTimeout(()=>{if(browser)v
  for (const [label, mutate] of rejectedCurrentLayouts) {
    check('26.1204 rejects ' + label, (await setup(mutate, currentShell)).layoutSupported, false);
  }
+ // 26.1212 combines the row and workspace. The page still has a surface flag
+ // but no compact-gutter attribute. The app paints behind both the row and input.
+ const mergedPage = currentDiscussion
+   .replace('data-app-shell-compact-page-gutter="false"', 'id="page"')
+   .replace('data-pip-obstacle="thread-footer"', 'data-pip-obstacle="thread-footer" data-thread-composer-backdrop="true"')
+   .replace('<textarea>', '<textarea data-composer-body>');
+ const mergedShell = `<div id="root">
+   <div id="frame" data-app-shell-frame="true" data-app-shell-page-surface="true" data-app-shell-application-menu-bar="false">
+     <div id="row" data-app-shell-workspace-row="true" data-app-shell-workspace="true">
+       <div id="decoration" aria-hidden="true" data-app-shell-surface-backing="true"></div>
+       ${mergedPage}
+     </div>
+   </div>
+ </div>`;
+ const mergedPaint = () => {
+   const sheet = document.createElement('style');
+   sheet.textContent = `
+     #newMain, #row, #content::before { background-color: white }
+     #content::before { content: "" }
+     #frame { background-image: linear-gradient(white, white) }
+     #currentFooter::before { content: ""; background: linear-gradient(transparent, white) }
+     #currentFooter::after { content: ""; background-color: white }
+   `;
+   document.head.append(sheet);
+ };
+ const mergedState = await setup(mergedPaint, mergedShell);
+ check('26.1212 recognizes the combined workspace, reason ' + mergedState.layoutReason, mergedState.layoutSurfaceKind, 'main');
+ await page.locator('#codex-dragon-file-v1').setInputFiles(media);
+ check('26.1212 attaches real video', (await page.evaluate(() => __codexDragonWallpaperV1.attach())).ok);
+ await page.waitForFunction(() => {
+   const state = __codexDragonWallpaperV1.status();
+   return state.firstFrameConfirmed && state.wallpaperApplied && state.stageVisible && state.mediaTimeMs > 0;
+ }, undefined, { timeout: 10000 });
+ const paintValue = (id, pseudo, property) => page.locator('#' + id).evaluate(
+   (node, args) => getComputedStyle(node, args.pseudo)[args.property], { pseudo, property });
+ for (const id of ['row', 'newMain', 'decoration']) {
+   check('26.1212 clears ' + id, await paintValue(id, null, 'backgroundColor'), 'rgba(0, 0, 0, 0)');
+ }
+ check('26.1212 menu frame gradient cleared', await paintValue('frame', null, 'backgroundImage'), 'none');
+ check('26.1212 workspace paint cleared', await paintValue('content', '::before', 'backgroundColor'), 'rgba(0, 0, 0, 0)');
+ check('26.1212 footer fade cleared', await paintValue('currentFooter', '::before', 'backgroundImage'), 'none');
+ check('26.1212 footer base cleared', await paintValue('currentFooter', '::after', 'backgroundColor'), 'rgba(0, 0, 0, 0)');
+ check('26.1212 glass input', (await paintValue('composer', null, 'backgroundColor')).includes('/ 0.6)'));
+ await page.locator('textarea').fill('Combined workspace');
+ check('26.1212 composer accepts text', await page.locator('textarea').inputValue(), 'Combined workspace');
+ await page.evaluate(() => document.getElementById('composer').setAttribute('data-thread-footer-opaque', ''));
+ check('26.1212 keeps explicit opaque overlay', await paintValue('currentFooter', '::before', 'backgroundImage') !== 'none');
+ await page.evaluate(() => {
+   window.firstVideo = document.querySelector('#codex-dragon-stage-v1 video');
+   window.conversation = document.getElementById('page');
+   window.conversation.remove();
+ });
+ check('26.1212 home route uses combined workspace', (await status()).layoutSurfaceKind, 'frame');
+ check('26.1212 home backdrop clear', await paintValue('decoration', null, 'backgroundColor'), 'rgba(0, 0, 0, 0)');
+ await page.evaluate(() => document.getElementById('row').append(window.conversation));
+ await page.waitForFunction(() => __codexDragonWallpaperV1.status().stageVisible);
+ check('26.1212 back to chat without replacing video', await page.evaluate(() =>
+   __codexDragonWallpaperV1.status().layoutSurfaceKind === 'main' &&
+   document.querySelector('#codex-dragon-stage-v1 video') === window.firstVideo));
+ await page.evaluate(() => __codexDragonWallpaperV1.dispose());
+ check('26.1212 restores row paint', await paintValue('row', null, 'backgroundColor'), 'rgb(255, 255, 255)');
+ check('26.1212 supports a combined workspace without a backing', (await setup(() => {
+   for (const id of ['frame', 'page']) document.getElementById(id).setAttribute('data-app-shell-page-surface', 'false');
+   document.getElementById('decoration').remove();
+ }, mergedShell)).layoutSupported);
+ const invalidCombined = [
+   ['missing inner page', () => document.getElementById('page').removeAttribute('data-app-shell-page-surface')],
+   ['page outside the row', () => document.getElementById('frame').append(document.getElementById('page'))],
+   ['duplicate rows', () => { const row = document.getElementById('row'); row.after(row.cloneNode()); }],
+   ['nested workspace inside combined row', () => document.getElementById('row').insertAdjacentHTML('beforeend', '<div data-app-shell-workspace="true"></div>')],
+   ['missing row marker', () => document.getElementById('row').removeAttribute('data-app-shell-workspace-row')],
+   ['missing workspace marker', () => document.getElementById('row').removeAttribute('data-app-shell-workspace')],
+   ['missing required backing', () => document.getElementById('decoration').remove()],
+   ['interactive backing', () => document.getElementById('decoration').removeAttribute('aria-hidden')],
+   ['duplicate panes', () => { const pane = document.getElementById('pane'); pane.after(pane.cloneNode()); }]
+ ];
+ for (const [label, mutate] of invalidCombined) {
+   check('26.1212 rejects ' + label, (await setup(mutate, mergedShell)).layoutSupported, false);
+ }
+ check('Nested 26.1204 still requires a compact-gutter page', (await setup(() =>
+   document.querySelector('[data-app-shell-compact-page-gutter]').removeAttribute('data-app-shell-compact-page-gutter'), currentShell)).layoutSupported, false);
  let s=await setup();check('Official frame route without conversation main supported',s.layoutSupported);check('Frame surface kind',s.layoutSurfaceKind,'frame');check('Frame reason',s.layoutReason,'ready');boundedAudit(s);check('Known frame audit evidence',audit(s),{FrameCount:1,ActiveFrameCount:1,AnyMainCount:0,ActiveAnyMainCount:0,PageSurfaceFrameCount:1,LayoutTokenValid:1,PageLayoutTokenValid:1,FrameHashMatches:1,PageSurfaceFlag:1,DirectRowCount:1,DecorationCount:1,DecorationValid:1,ComposerCount:1,ComposerAmbiguous:0});
  const observed=await page.evaluate(hostObservation);check('Actual host phase38 observation retains renderer kind',observed.layoutSurfaceKind,'frame');check('Actual host phase38 frame counters',[observed.layoutMainCount,observed.layoutActiveMainCount,observed.layoutFrameCount,observed.layoutActiveFrameCount,observed.layoutWorkspaceRowCount],[0,0,1,1,1]);check('Actual host phase45 audit fields survive observation',audit(observed),audit(s));
  await page.evaluate(()=>document.documentElement.setAttribute('data-codex-dragon-background','v1'));
