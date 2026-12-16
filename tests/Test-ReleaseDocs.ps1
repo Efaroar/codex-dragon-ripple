@@ -32,6 +32,7 @@ try {
         Assert-True ($quickStart -cmatch ('(?m)^[ \t]*' + [regex]::Escape($name) + '[ \t]*\r?$')) 'Quick start download name mismatch'
         Assert-True ($quickStart.Contains("Get-FileHash -Algorithm SHA256 -LiteralPath '.\$name'")) 'Quick start checksum command mismatch'
         foreach ($document in $readme, $quickStart) {
+            Assert-True ($document.Contains("https://github.com/Efaroar/codex-dragon-ripple/releases/tag/v$version")) 'Release link does not match the package version'
             Assert-True ($document -notmatch '\{\{[^}\r\n]+\}\}') 'Unexpanded template token'
             $names = [regex]::Matches($document, 'CodexDragon-Ripple-[0-9.]+-Windows-x64-full\.zip')
             foreach ($match in $names) { Assert-True ($match.Value -ceq $name) 'Stale archive name in generated text' }

@@ -5,7 +5,8 @@
 1. 系统需要 Windows 10/11 x64、.NET Framework 4.8 或更高版本。
    先安装官方 Microsoft Store Codex，并确认官方客户端能正常运行。
    本包包含动画和壁纸程序，不包含官方 Codex 客户端或账号登录数据。
-2. 登录有权访问本私有仓库的 GitHub 账号，在 Releases 的 Assets 中下载：
+2. 打开 https://github.com/Efaroar/codex-dragon-ripple/releases/tag/v{{RELEASE_VERSION}}
+   在 Assets 中下载以下完整便携包
    {{RELEASE_ZIP}}
    GitHub 自动生成的 Source code ZIP/TAR 只含源码，不能直接运行。
 3. 将完整 ZIP 全部解压到一个新的、可写的固定目录，保留所有子目录。
