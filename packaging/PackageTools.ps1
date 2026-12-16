@@ -7,6 +7,14 @@ function Get-ReleaseArchiveName([string]$Version) {
     }
     return "CodexDragon-Ripple-$Version-Windows-x64-full.zip"
 }
+function Get-RippleReleaseVersion([string]$Source) {
+    $metadata=[IO.File]::ReadAllText((Join-Path $Source 'build-inputs/RuntimeMetadata.cs'))
+    $numbers=[regex]::Matches($metadata,'(?m)^\s*internal const string Number = "([^"]+)";')
+    if ($numbers.Count -ne 1) { throw 'Expected one release number in RuntimeMetadata.cs.' }
+    $version=$numbers[0].Groups[1].Value
+    [void](Get-ReleaseArchiveName -Version $version)
+    return $version
+}
 function Assert-RegularPath([string]$Path) {
     $full=[IO.Path]::GetFullPath($Path)
     if($full.StartsWith('\\') -or $full.Substring(2).Contains(':')){throw 'Local filesystem paths only; UNC paths and alternate data streams are unsupported.'}

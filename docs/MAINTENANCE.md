@@ -1,11 +1,34 @@
 # 维护说明
 
-## 发布版本与下载说明
+## 推送标签并自动发布
 
-1. 准备新版时，在 `build-inputs/RuntimeMetadata.cs` 的 `RippleRelease.Number` 填入四段版本号。程序版本和标准便携包名使用这个数值。用于诊断的描述后缀在同文件的 `AssemblyInformationalVersion` 中。
-2. 在 Windows PowerShell 5.1 中运行 `.\Build.ps1 -MediaRoot <完整素材目录>`。默认构建在 `dist` 中生成与版本对应的完整 ZIP 和同名 `.sha256`。构建会在计算发行清单前生成包内说明。显式指定 `-OutputDirectory` 时，本地 ZIP 仍沿用所选目录的名称。
-3. 在对应提交上创建带 `v` 前缀的版本标签，发布正式 Release。先将标准名称的 ZIP 和校验文件传到草稿，然后发布为最新版。GitHub Actions 会根据最新版标签和这两个附件，把对应的 README 和快速入门同步到默认分支。
-4. 如果发布后才上传附件，或由另一个工作流使用 `GITHUB_TOKEN` 发布，可以在 Actions 的 **Sync portable release documentation** 中从默认分支手动重跑。工作流需要向默认分支写入文档的权限。
+1. 把 `build-inputs/RuntimeMetadata.cs` 中的 `RippleRelease.Number` 改成高于最新正式版的四段版本号。在 `CHANGELOG.md` 中按原有格式添加这一版的变更。提交并推送到 `main`，确认当前提交就是要发布的版本。
+2. 在仓库根目录用 PowerShell 执行以下命令。最后一行会触发**公开发布**，每次只推一个新标签。
+
+```powershell
+. .\packaging\PackageTools.ps1
+$tag = 'v' + (Get-RippleReleaseVersion (Get-Location).Path)
+git tag -a $tag -m "Dragon Ripple $tag"
+if ($LASTEXITCODE -eq 0) { git push origin "refs/tags/$tag" }
+```
+
+3. 在 [Build and publish portable release](https://github.com/Efaroar/codex-dragon-ripple/actions/workflows/portable-release.yml) 查看结果。只接受新建的 `vA.B.C.D` 标签。普通分支推送、移动或删除标签、预发布后缀都不会发布。在 Actions 中选择 `main` 手动运行只会演练构建和验证，跳过上传、正式发布及文档提交。
+
+### 构建与校验
+
+Windows 构建机从固定的 [v34.16.0.12 完整包](https://github.com/Efaroar/codex-dragon-ripple/releases/tag/v34.16.0.12) 读取素材。请保留原附件。脚本先验证整个 ZIP 的 SHA-256，再只提取 `media-manifest.json` 指定的 46 项素材，逐项检查大小及 SHA-256。程序、Astra 头像、壁纸脚本和说明来自本次标签。构建后会重新解压，检查清单、6 段视频、4 个程序的版本与头像、下载文档和署名。云端无需安装或启动 Codex。
+
+若以后更换素材，先准备经过验证的公开素材来源，同时更新 `packaging/Build-PortableRelease.ps1` 的来源与哈希、素材清单和相应测试。素材缺失或校验失败时构建会停止。切勿把运行目录、登录信息或个人配置提交到 Git。
+
+本地也可在干净的检出目录中使用 Windows PowerShell 5.1 执行 `.\packaging\Build-PortableRelease.ps1 -WorkDirectory <新目录>`，加 `-MediaArchive <固定版本的完整ZIP路径>` 可跳过下载。原来的 `.\Build.ps1 -MediaRoot <完整素材目录>` 仍可独立构建。
+
+### 发布与重试
+
+构建任务只有读取权限。发布任务重新核对标签、提交和版本，再向草稿上传完整 ZIP 和同名 `.sha256`。两个附件的大小和 GitHub 摘要必须全部匹配，才能发布为最新版。随后工作流会匿名下载并校验，同时直接调用文档同步。整个流程使用 GitHub 自带的临时令牌，无需保存个人令牌。
+
+- 上传中断时，在临时构建产物保留的 1 天内选择 **Re-run failed jobs**。相同提交和包哈希的自动草稿可以补传缺失附件。遇到手工草稿、不同哈希或损坏附件时先检查草稿，流程不会覆盖已有文件。
+- 正式发布后，下载验证失败不会撤销已经发布的版本。先检查附件与校验值，再重跑失败的任务。不要移动已发布标签。
+- 文档任务需要默认分支的写入权限。可以在 [Sync portable release documentation](https://github.com/Efaroar/codex-dragon-ripple/actions/workflows/sync-release-docs.yml) 选择 `main` 重新同步最新版。手工发布正式版时，仍要先把标准 ZIP 和校验文件上传到草稿再发布。
 
 下载说明的正文维护在 `packaging/templates/README.md.in` 与 `packaging/templates/QUICK-START.txt.in`。保留版本和 ZIP 名的占位符。要在本地预览，运行 `.\packaging\Sync-ReleaseDocs.ps1 -Version <四段版本号>`；用 `-DestinationDirectory` 可指定已有的预览目录。
 

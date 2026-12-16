@@ -8,10 +8,7 @@ param(
 Assert-SupportedPlatform
 $source=Assert-RegularPath $PSScriptRoot
 $media=Assert-RegularPath $MediaRoot
-$metadata=[IO.File]::ReadAllText((Join-Path $source 'build-inputs/RuntimeMetadata.cs'))
-$numbers=[regex]::Matches($metadata,'(?m)^\s*internal const string Number = "([^"]+)";')
-if ($numbers.Count -ne 1) { throw 'Expected one release number in RuntimeMetadata.cs.' }
-$releaseVersion=$numbers[0].Groups[1].Value
+$releaseVersion=Get-RippleReleaseVersion $source
 $archiveName=Get-ReleaseArchiveName -Version $releaseVersion
 if (-not $PSBoundParameters.ContainsKey('OutputDirectory')) {
     $OutputDirectory=Join-Path (Join-Path $source 'dist') ([IO.Path]::GetFileNameWithoutExtension($archiveName))

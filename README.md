@@ -38,6 +38,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1 -MediaRoot '
 
 默认产物位于 `dist`，文件名使用本页列出的完整 ZIP 名称。构建会逐项验证 `media-manifest.json` 中全部 46 项素材的大小和 SHA-256，编译四个程序，并生成发行清单和 ZIP。输出目录必须尚不存在；仅构建目录时可加 `-SkipZip`。
 
+维护者推送与程序版本一致的新标签 `vA.B.C.D` 后，GitHub Actions 会自动构建并验证完整便携包，发布 ZIP 和 SHA-256 校验文件，再同步 README 和快速入门。手动运行构建工作流只做演练。详见[发布与重试说明](docs/MAINTENANCE.md)。
+
 `launcher.config.xml` 是不含账号、密钥或本机安装路径的通用模板，官方客户端身份由启动器自动识别。
 
 ## 使用与维护
